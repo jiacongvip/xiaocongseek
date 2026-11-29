@@ -2785,6 +2785,16 @@ export async function apply(ctx: Context) {
       if (typeof req.headers['x-auth-session'] === 'string' && req.headers['x-auth-session']) {
         headers['X-Auth-Session'] = req.headers['x-auth-session']
       }
+      const hasAuthCookie = Boolean(headers.cookie && /(?:^|;\s*)(?:new_api_|refresh|session)/i.test(headers.cookie))
+      let isLoopbackUpstream = false
+      try {
+        const h = new URL(base).hostname
+        isLoopbackUpstream = h === 'localhost' || h === '127.0.0.1' || h === '::1' || h === '[::1]'
+      } catch { /* ignore */ }
+      if (!headers['X-Auth-Session'] && (!hasAuthCookie || !isLoopbackUpstream)) {
+        sendJson(res, 401, { success: false, message: 'no local session cookie' })
+        return
+      }
       const upstream = await fetch(`${base}${upstreamPath}`, {
         method: 'POST',
         redirect: 'error',

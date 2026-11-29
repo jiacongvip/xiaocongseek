@@ -628,8 +628,9 @@ export function apply(ctx: Context): void {
           },
         })
 
+        const open = (globalThis as typeof globalThis & { dshDesktop?: { openExternal?: (url: string) => Promise<void> } }).dshDesktop?.openExternal
+        const isDesktopExternal = Boolean(open)
         try {
-          const open = (globalThis as typeof globalThis & { dshDesktop?: { openExternal?: (url: string) => Promise<void> } }).dshDesktop?.openExternal
           if (open) await open(waitingUrl)
           else openPopup(waitingUrl)
         } catch (error) {
@@ -637,8 +638,10 @@ export function apply(ctx: Context): void {
           throw error
         }
 
-        if (hadSessionAtStart) {
-          // Authorize page owns the single refresh + claim; harness only waits for result.
+        if (hadSessionAtStart || isDesktopExternal) {
+          // Authorize page / external system browser owns sign-in + claim;
+          // the desktop shell never shares cookies with the external browser,
+          // so only poll local /auth/xiaocong/status (zero upstream refresh hits).
           while (Date.now() < expiresAt) {
             if (claimedFromPopup) {
               finishSuccess(claimedUsername)
@@ -656,7 +659,8 @@ export function apply(ctx: Context): void {
             await new Promise(resolve => setTimeout(resolve, 400))
           }
         } else {
-          // Fresh login path: cookie poll local; one refresh+claim when session appears.
+          // Web fresh-login path: poll local status; only call /auth/xiaocong/refresh
+          // once a real session cookie appears (never burn upstream 429 rate limits blindly).
           let refreshBackoffUntil = 0
           let nextRefreshAt = 0
           let sawSessionCookie = false
@@ -671,6 +675,7 @@ export function apply(ctx: Context): void {
                 return true
               }
             } catch { /* continue */ }
+            if (!hasSessionCookie()) return false
             if (Date.now() < refreshBackoffUntil) return false
             if (!forceRefresh && Date.now() < nextRefreshAt) return false
             nextRefreshAt = Date.now() + REFRESH_IDLE_MS

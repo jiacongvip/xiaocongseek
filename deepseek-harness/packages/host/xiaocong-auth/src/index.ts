@@ -723,11 +723,20 @@ export function apply(ctx: Context): void {
     if (req.method !== 'POST') { sendJson(res, 405, { success: false, error: 'method not allowed' }); return }
     if (crossOrigin(req)) { sendJson(res, 403, { success: false, error: 'origin not allowed' }); return }
     const state = readState()
+    const upstreamBase = baseUrl(state.baseUrl)
     const headers: Record<string, string> = { 'content-type': 'application/json' }
     if (typeof req.headers.cookie === 'string' && req.headers.cookie) headers.cookie = req.headers.cookie
     if (typeof req.headers['x-auth-session'] === 'string' && req.headers['x-auth-session']) headers['X-Auth-Session'] = req.headers['x-auth-session']
+    // Never waste an upstream CriticalRateLimit hit when no XiaocongAPI cookie can exist on this host.
+    const hasAuthCookie = Boolean(headers.cookie && /(?:^|;\s*)(?:new_api_|refresh|session)/i.test(headers.cookie))
+    let isLoopbackUpstream = false
+    try { isLoopbackUpstream = LOOPBACK_HOSTS.includes(new URL(upstreamBase).hostname) } catch { /* ignore */ }
+    if (!headers['X-Auth-Session'] && (!hasAuthCookie || !isLoopbackUpstream)) {
+      sendJson(res, 401, { success: false, message: 'no local session cookie' })
+      return
+    }
     try {
-      const upstream = await fetch(`${baseUrl(state.baseUrl)}${upstreamPath}`, {
+      const upstream = await fetch(`${upstreamBase}${upstreamPath}`, {
         method: 'POST', redirect: 'error', headers, signal: AbortSignal.timeout(15000),
       })
       const raw = Buffer.from(await upstream.arrayBuffer())
