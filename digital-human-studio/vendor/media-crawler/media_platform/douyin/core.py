@@ -114,8 +114,11 @@ class DouYinCrawler(AbstractCrawler):
             force_cookie_login = (
                 config.LOGIN_TYPE == "cookie" and bool((config.COOKIES or "").strip())
             )
+            force_visible_qr = (
+                config.LOGIN_TYPE == "qrcode" and not config.HEADLESS
+            )
             already_logged_in = await self.dy_client.pong(browser_context=self.browser_context)
-            if force_cookie_login or not already_logged_in:
+            if force_cookie_login or force_visible_qr or not already_logged_in:
                 if force_cookie_login and already_logged_in:
                     utils.logger.info(
                         "[DouYinCrawler.start] pong=True but cookie login requested; "

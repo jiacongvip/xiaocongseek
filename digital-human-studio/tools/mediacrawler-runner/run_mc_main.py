@@ -84,6 +84,15 @@ def apply_saved_platform_login() -> str:
     """
     import config
 
+    wants_visible = (os.environ.get("DH_MC_HEADLESS") or "true").strip().lower() in ("0", "false", "no")
+    if wants_visible and not (os.environ.get("DH_MC_COOKIE_FILE") or "").strip():
+        config.HEADLESS = False
+        config.CDP_HEADLESS = False
+        config.LOGIN_TYPE = "qrcode"
+        config.COOKIES = ""
+        print("[dh-mc-runner] visible QR login requested; skipping saved cookie files", flush=True)
+        return "none"
+
     platform = str(getattr(config, "PLATFORM", "") or "").strip().lower()
     path = saved_cookie_path(_mc_root(), platform)
     if not path:
@@ -94,13 +103,12 @@ def apply_saved_platform_login() -> str:
         return "none"
     config.LOGIN_TYPE = "cookie"
     config.COOKIES = raw
-    # Cookie login skips the QR panel (original warns that panel hangs headless).
-    # Keep Playwright for a_bogus signing, but do not open a visible window.
-    config.HEADLESS = True
-    config.CDP_HEADLESS = True
+    if not wants_visible:
+        config.HEADLESS = True
+        config.CDP_HEADLESS = True
     print(
-        "[dh-mc-runner] using saved cookie login (%s); headless; cookie values not printed"
-        % os.path.basename(path),
+        "[dh-mc-runner] using saved cookie login (%s); headless=%s; cookie values not printed"
+        % (os.path.basename(path), getattr(config, "HEADLESS", None)),
         flush=True,
     )
     return "cookie"

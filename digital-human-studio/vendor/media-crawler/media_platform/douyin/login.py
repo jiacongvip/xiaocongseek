@@ -127,7 +127,7 @@ class DouYinLogin(AbstractLogin):
 
     async def popup_login_dialog(self):
         """If the login dialog box does not pop up automatically, we will manually click the login button"""
-        dialog_selector = "xpath=//div[@id=login-panel-new]"
+        dialog_selector = "xpath=//div[@id='login-panel-new']"
         try:
             # check dialog box is auto popup and wait for 10 seconds
             await self.context_page.wait_for_selector(dialog_selector, timeout=1000 * 10)
@@ -135,7 +135,7 @@ class DouYinLogin(AbstractLogin):
             utils.logger.error(f"[DouYinLogin.popup_login_dialog] login dialog box does not pop up automatically, error: {e}")
             utils.logger.info("[DouYinLogin.popup_login_dialog] login dialog box does not pop up automatically, we will manually click the login button")
             try:
-                login_button_ele = self.context_page.locator("xpath=//p[text() = u767bu5f55]")
+                login_button_ele = self.context_page.locator("xpath=//p[text() = '登录']")
                 await login_button_ele.click(timeout=5000)
                 await asyncio.sleep(0.5)
             except Exception as click_err:

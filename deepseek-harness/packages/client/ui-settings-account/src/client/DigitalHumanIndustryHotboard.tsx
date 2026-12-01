@@ -225,6 +225,7 @@ export function DigitalHumanIndustryHotboard({
   const [rewriteBusy, setRewriteBusy] = useState(false)
   const [watchBusy, setWatchBusy] = useState(false)
   const [error, setError] = useState('')
+  const [errorDetail, setErrorDetail] = useState('')
   const [notice, setNotice] = useState('')
   const [setup, setSetup] = useState<string[]>([])
   const [configured, setConfigured] = useState(true)
@@ -369,6 +370,7 @@ export function DigitalHumanIndustryHotboard({
     writing.current = true
     setBusy(true)
     setError('')
+    setErrorDetail('')
     setNotice(useHeadless ? '' : '正在打开平台登录窗口，请在弹出的浏览器中扫码登录，完成后会自动抓取热榜…')
     try {
       const { response, value } = await readJson(
@@ -389,6 +391,8 @@ export function DigitalHumanIndustryHotboard({
       )
       if (!shouldApplyAsyncResult({ requestSpaceId, currentSpaceId: spaceRef.current, live: live.current })) return
       if (!response.ok || value?.success === false) {
+        const detailText = String(value?.task?.detail || value?.task?.stderrTail || value?.task?.stdoutTail || '').trim()
+        if (detailText) setErrorDetail(detailText)
         const baseErr = collectSubmitErrorFromResult(value, '热榜刷新失败')
         const step = String(value?.task?.nextStep || '').trim()
         throw new Error(step && !baseErr.includes(step) ? `${baseErr}（${step}）` : baseErr)
@@ -698,16 +702,24 @@ export function DigitalHumanIndustryHotboard({
         <p className={`${css.banner} ${css.bannerError}`} role="alert">{pendingSetupBanner(setup)}</p>
       ) : null}
       {error ? (
-        <div className={`${css.error} ${css.hotboardErrorRow}`} role="alert">
-          <span>{error}</span>
-          <button
-            type="button"
-            className={css.hotboardAuthBtn}
-            disabled={busy || configured === false}
-            onClick={() => void refreshBoard(undefined, { headless: false, forceStandalone: true })}
-          >
-            弹窗扫码登录并重试
-          </button>
+        <div className={css.error} role="alert">
+          <div className={css.hotboardErrorRow}>
+            <span>{error}</span>
+            <button
+              type="button"
+              className={css.hotboardAuthBtn}
+              disabled={busy || configured === false}
+              onClick={() => void refreshBoard(undefined, { headless: false, forceStandalone: true })}
+            >
+              弹窗扫码登录并重试
+            </button>
+          </div>
+          {errorDetail ? (
+            <details className={css.advanced} style={{ marginTop: 6 }}>
+              <summary>查看详细日志</summary>
+              <pre className={css.detail}>{errorDetail}</pre>
+            </details>
+          ) : null}
         </div>
       ) : null}
       {notice ? <p className={`${css.banner} ${css.bannerOk}`} role="status">{notice}</p> : null}

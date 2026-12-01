@@ -105,7 +105,13 @@ class XiaoHongShuCrawler(AbstractCrawler):
 
             # Create a client to interact with the Xiaohongshu website.
             self.xhs_client = await self.create_xhs_client(httpx_proxy_format)
-            if not await self.xhs_client.pong():
+            force_cookie_login = (
+                config.LOGIN_TYPE == "cookie" and bool((config.COOKIES or "").strip())
+            )
+            force_visible_qr = (
+                config.LOGIN_TYPE == "qrcode" and not config.HEADLESS
+            )
+            if force_cookie_login or force_visible_qr or not await self.xhs_client.pong():
                 login_obj = XiaoHongShuLogin(
                     login_type=config.LOGIN_TYPE,
                     login_phone="",  # input your phone number
