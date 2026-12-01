@@ -6698,3 +6698,227 @@
   font-size: 11.5px;
   text-align: center;
 }
+
+/* ---------- P0-1: 右侧栏默认收起与轻巧切换按钮 ---------- */
+.taskRailCollapse {
+  display: inline-grid;
+  place-items: center;
+  flex: none;
+  width: 28px;
+  height: 28px;
+  border-radius: 8px;
+  background: var(--tool);
+  color: var(--ink2);
+  transition: background 0.16s ease, color 0.16s ease;
+}
+
+.taskRailCollapse:hover {
+  background: var(--hover-bg);
+  color: var(--ink);
+}
+
+.taskRailToggle {
+  position: fixed;
+  top: 14px;
+  right: 16px;
+  z-index: 30;
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  height: 32px;
+  padding: 0 12px;
+  border: 1px solid var(--line-strong);
+  border-radius: 999px;
+  background: var(--card);
+  color: var(--ink2);
+  font-size: 12px;
+  font-weight: 500;
+  box-shadow: 0 4px 16px -8px color-mix(in srgb, var(--ink) 18%, transparent);
+  transition: background 0.16s ease, color 0.16s ease, border-color 0.16s ease, transform 0.16s ease;
+}
+
+.taskRailToggle:hover {
+  border-color: var(--purple);
+  background: var(--surface);
+  color: var(--ink);
+  transform: translateY(-1px);
+}
+
+.taskRailPulse {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: #16a34a;
+  box-shadow: 0 0 0 3px color-mix(in srgb, #22c55e 28%, transparent);
+  animation: rail-pulse 1.6s ease-in-out infinite;
+}
+
+@keyframes rail-pulse {
+  0%,
+  100% {
+    opacity: 1;
+    transform: scale(1);
+  }
+  50% {
+    opacity: 0.6;
+    transform: scale(0.85);
+  }
+}
+
+.taskRailBadge {
+  display: inline-flex;
+  align-items: center;
+  height: 18px;
+  padding: 0 6px;
+  border-radius: 999px;
+  background: var(--tool);
+  color: var(--ink2);
+  font-size: 10.5px;
+  font-style: normal;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+
+.taskRailBadgeRun {
+  background: color-mix(in srgb, #16a34a 14%, transparent);
+  color: #16a34a;
+}
+
+:global(body[data-ds-dark-theme]) .taskRailBadgeRun {
+  background: color-mix(in srgb, #22c55e 20%, transparent);
+  color: #22c55e;
+}
+
+/* ---------- P1-3: 公司顶栏瘦身与 4 组视觉分组 ---------- */
+.companyDeskTabSep {
+  flex: none;
+  width: 1px;
+  height: 14px;
+  align-self: center;
+  margin: 0 4px;
+  background: var(--line-strong);
+  opacity: 0.7;
+}
+
+.companyDeskHead {
+  padding: 10px 14px;
+  gap: 8px 12px;
+}
+
+.companyDeskHeadLead {
+  flex: 0 1 auto;
+  gap: 4px 10px;
+}
+
+.companyDeskHeadLead h1,
+.companyDeskHeadLead strong {
+  font-size: 16px;
+  font-weight: 650;
+}
+
+.companyDeskHeadLead .companyAvatar {
+  width: 30px;
+  height: 30px;
+  border-radius: 8px;
+  font-size: 13px;
+}
+
+.companyDeskHeadLead p {
+  display: none;
+}
+
+.companyDeskTabs .companyListAction:hover {
+  background: var(--hover-bg);
+  color: var(--ink);
+}
+
+/* 主页空态行动按钮 */
+.homeEmptyAction {
+  margin-top: 4px;
+  height: 30px;
+  padding: 0 13px;
+  border: 1px solid var(--line-strong);
+  border-radius: 8px;
+  background: var(--card);
+  color: var(--ink);
+  font-size: 12px;
+  font-weight: 500;
+  transition: background 0.16s ease, border-color 0.16s ease;
+}
+
+.homeEmptyAction:hover {
+  border-color: var(--purple);
+  background: var(--hover-bg);
+}
+
+/* ---------- P1-4: 创作页 4 模式胶囊自适应 ---------- */
+.mainTabs {
+  gap: 10px;
+}
+
+.mainTab {
+  flex: 1 1 0;
+  width: auto;
+  min-width: 120px;
+  font-size: 14.5px;
+  padding: 0 14px;
+}
+
+/* 统一暗黑模式细节修复：清除创作主按钮硬编码紫蓝渐变与硬编码边框 */
+.actionPrimary {
+  background: var(--purple);
+  color: var(--purple-fg);
+  box-shadow: none;
+  transition: background 0.16s ease, opacity 0.16s ease;
+}
+
+.actionPrimary:hover:not(:disabled) {
+  background: var(--purple-deep);
+}
+
+.workDelete {
+  border-color: var(--danger-line);
+  color: var(--danger);
+}
+
+.workDelete:hover {
+  border-color: var(--danger);
+  background: var(--danger);
+  color: #fff;
+}
+
+.restyleBackdropEmpty {
+  border-color: var(--line);
+}
+
+.restylePresetOn {
+  box-shadow: 0 0 0 2px var(--focus-ring);
+}
+
+.archiveCanvas .spaceBriefField input::placeholder,
+.archiveCanvas .spaceBriefField textarea::placeholder,
+.restyleField input::placeholder {
+  color: var(--ink3);
+}
+
+/* ---------- P2-6: 小窗口（1000px~1280px）自适应优化 ---------- */
+@media (max-width: 1280px) {
+  .desk {
+    padding: 16px 18px 40px;
+  }
+
+  .companyDeskHead {
+    padding: 9px 12px;
+    gap: 8px 10px;
+  }
+
+  .companyDeskTabs .companyListAction {
+    padding: 0 7px;
+    font-size: 11.5px;
+  }
+
+  .mainTab {
+    font-size: 13.5px;
+    padding: 0 10px;
+  }
+}

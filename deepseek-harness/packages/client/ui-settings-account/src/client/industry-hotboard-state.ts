@@ -1,10 +1,10 @@
 /** Pure copy/helpers for the industry hotboard desk. */
 
 export const HOTBOARD_TITLE = '热榜'
-export const HOTBOARD_SUBTITLE = '按这家公司的行业词，搜最近最热的样本。'
-export const HOTBOARD_DISCLAIMER = '用的是已经接上的爬虫搜索。小红书默认按最热排。'
-export const HOTBOARD_EMPTY = '还没有行业热榜。点刷新，按档案里的行业词搜一次。'
-export const HOTBOARD_FALLBACK_HINT = '档案还没写主营，先按建材家装常用词搜。补档案后会更准。'
+export const HOTBOARD_SUBTITLE = '按行业关键词汇总近期高互动热门内容，一键改写成你的口播脚本。'
+export const HOTBOARD_DISCLAIMER = '按行业关键词实时检索高互动热门内容，小红书默认按热度排序。'
+export const HOTBOARD_EMPTY = '还没有热门内容。选一个行业标签或输入关键词，点「刷新热榜」立即获取。'
+export const HOTBOARD_FALLBACK_HINT = '档案尚未填写主营业务，可先点选下方常见行业标签或输入关键词搜索。'
 export const HOTBOARD_REFRESH = '刷新热榜'
 export const HOTBOARD_REFRESHING = '刷新中…'
 

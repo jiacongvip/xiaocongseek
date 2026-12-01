@@ -5712,13 +5712,22 @@ class BaseFileUploader(object):
 
     async def get_xiaohongshu_publish_error(self, page):
         """
-        读取小红书图文页当前可见的校验或失败提示。
+        读取小红书视频/图文页当前可见的校验或失败提示。
         """
+        try:
+            if "/login" in (page.url or ""):
+                return "小红书登录态已过期，请先重新扫码登录"
+        except Exception:
+            pass
+
         error_selectors = [
             'text=请填写标题',
             'text=请输入标题',
             'text=请补充正文',
             'text=请上传图片',
+            'text=请上传视频',
+            'text=视频上传失败',
+            'text=视频转码失败',
             'text=标题不能超过',
             'text=标题最多',
             'text=正文不能超过',
@@ -5726,6 +5735,8 @@ class BaseFileUploader(object):
             'text=字数超过限制',
             'text=内容包含敏感词',
             'text=内容违规',
+            'text=登录已过期',
+            'text=登录已失效',
             'text=上传失败',
             'text=发布失败',
             'text=网络异常',
@@ -6657,14 +6668,18 @@ class BaseFileUploader(object):
                     else:
                         self.logger.warning("百家号未检测到发布完成，可能仍停留在验证或提交流程中")
                     continue
-                if self.is_xiaohongshu_platform() and self.file_type == 1:
-                    publish_ready = await self.wait_xiaohongshu_publish_result(page)
+                if self.is_xiaohongshu_platform():
+                    publish_ready = await self.wait_xiaohongshu_publish_result(page, timeout_ms=45000)
                     if publish_ready:
                         self.publish_status = True
                         break
 
                     if self.last_publish_error:
                         self.logger.warning(f"小红书页面提示: {self.last_publish_error}")
+                        fatal_keywords = ("登录", "标题不能超过", "标题最多", "内容违规", "敏感词", "字数超过")
+                        if any(kw in self.last_publish_error for kw in fatal_keywords):
+                            self.logger.warning("小红书遇到致命校验/登录错误，停止无意义重试")
+                            break
                     else:
                         self.logger.warning("小红书未检测到发布完成跳转或成功提示")
                     continue

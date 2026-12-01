@@ -44,6 +44,160 @@ export type CodeAnimIndex = {
 }
 
 let cachedIndex: CodeAnimIndex | null = null
+let cachedAgCommonJs: string | null = null
+const cachedSeriesBundleJs = new Map<string, string>()
+const liveSnippetCache = new Map<string, string>()
+
+function loadAgCommonJs(): string {
+  if (cachedAgCommonJs !== null) return cachedAgCommonJs
+  const p = join(STYLES_ROOT, 'styles', 'A-G_代码样片', '_公共函数.js')
+  cachedAgCommonJs = existsSync(p) ? readFileSync(p, 'utf8') : ''
+  return cachedAgCommonJs
+}
+
+const SERIES_PREVIEW_FILES: Record<string, string> = {
+  V: join('styles', 'V_mg-styles-15', '_预览动效.js'),
+  H: join('styles', 'H_现成版式', '_预览动效.js'),
+  Z: join('styles', 'Z_中国风', '_预览动效.js'),
+  X: join('styles', 'X_code-video', '_预览动效.js'),
+  K: join('styles', 'K_卡通画风', '_预览动效.js'),
+  M: join('styles', 'M_动态风格', '_预览动效.js'),
+}
+
+function loadSeriesPreviewBundle(series: string): string {
+  const key = series.toUpperCase()
+  if (cachedSeriesBundleJs.has(key)) return cachedSeriesBundleJs.get(key) || ''
+  const rel = SERIES_PREVIEW_FILES[key] || ''
+  const abs = rel ? join(STYLES_ROOT, rel) : ''
+  const code = abs && existsSync(abs) ? readFileSync(abs, 'utf8') : ''
+  cachedSeriesBundleJs.set(key, code)
+  return code
+}
+
+function extractAgStyleSnippet(it: CodeAnimStyleItem): string {
+  if (liveSnippetCache.has(it.id)) return liveSnippetCache.get(it.id) || ''
+  const series = it.series.toUpperCase()
+  if (SERIES_PREVIEW_FILES[series]) {
+    const bundle = loadSeriesPreviewBundle(series)
+    const hasDef = bundle && (bundle.includes(`S.${it.id} =`) || bundle.includes(`${it.id}:`))
+    const result = hasDef ? bundle : ''
+    liveSnippetCache.set(it.id, result)
+    return result
+  }
+  if (series !== 'AG' || !it.hasCode) {
+    liveSnippetCache.set(it.id, '')
+    return ''
+  }
+  const absMd = resolve(STYLES_ROOT, it.mdPath)
+  if (!existsSync(absMd)) {
+    liveSnippetCache.set(it.id, '')
+    return ''
+  }
+  const md = readFileSync(absMd, 'utf8')
+  const match = /```js\s*\n(S\.[A-G]\d+\s*=[\s\S]*?)```/.exec(md)
+  const snippet = match?.[1]?.trim() || ''
+  liveSnippetCache.set(it.id, snippet)
+  return snippet
+}
+
+export function getCodeAnimPreviewHtml(idOrQuery: string): { success: boolean; html?: string; id?: string; name?: string; error?: string } {
+  const idx = loadCodeAnimIndex()
+  const key = String(idOrQuery || '').trim().toLowerCase()
+  if (!key) return { success: false, error: '请传入风格编号' }
+  const found = idx.items.find((it) => it.id.toLowerCase() === key)
+  if (!found) return { success: false, error: `找不到代码动画风格「${idOrQuery}」` }
+  const snippet = extractAgStyleSnippet(found)
+  if (!snippet) return { success: false, error: `风格「${found.id}」暂无内置实时动效代码` }
+  const commonJs = loadAgCommonJs()
+  const safeCommon = commonJs.replace(/<\/script>/gi, '<\\/script>')
+  const safeSnippet = snippet.replace(/<\/script>/gi, '<\\/script>')
+  const html = `<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1" />
+  <title>${found.id} ${found.name}</title>
+  <style>
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    html, body { width: 100%; height: 100%; overflow: hidden; background: #07080c; }
+    canvas { display: block; width: 100%; height: 100%; }
+    .err { position: fixed; inset: 0; display: grid; place-items: center; color: #f87171; font: 13px/1.5 -apple-system, sans-serif; padding: 16px; text-align: center; }
+  </style>
+</head>
+<body>
+  <canvas id="cv"></canvas>
+  <script>
+    const SERIF = '"Noto Serif SC", "Songti SC", "STSong", "SimSun", Georgia, serif';
+    const PARENT = ['我是为你好', '你看别人家孩子', '别想那么多', '听我的没错', '怎么又这样', '以后你就懂了', '不要顶嘴', '快点去写作业', '你要懂事'];
+    ${safeCommon}
+    const S = {};
+    ${safeSnippet}
+    (function () {
+      const fn = S[${JSON.stringify(found.id)}];
+      const cv = document.getElementById('cv');
+      const ctx = cv.getContext('2d');
+      if (typeof fn !== 'function' || !ctx) return;
+      let w = 640, h = 360, dpr = Math.min(window.devicePixelRatio || 1, 2);
+      const state = {};
+      function resize() {
+        w = Math.max(120, window.innerWidth || 640);
+        h = Math.max(120, window.innerHeight || 360);
+        dpr = Math.min(window.devicePixelRatio || 1, 2);
+        cv.width = Math.round(w * dpr);
+        cv.height = Math.round(h * dpr);
+        ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+        for (const k of Object.keys(state)) delete state[k];
+      }
+      resize();
+      window.addEventListener('resize', resize);
+      const queryT = new URLSearchParams(location.search).get('t');
+      if (queryT !== null && Number.isFinite(Number(queryT))) {
+        ctx.save();
+        ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+        fn(ctx, w, h, Number(queryT), state);
+        ctx.restore();
+        return;
+      }
+      let start = performance.now();
+      let paused = false;
+      let pauseAt = 0;
+      window.addEventListener('message', (ev) => {
+        if (!ev || !ev.data) return;
+        if (ev.data.type === 'code-anim-replay') {
+          for (const k of Object.keys(state)) delete state[k];
+          start = performance.now();
+          paused = false;
+        } else if (ev.data.type === 'code-anim-toggle') {
+          paused = !paused;
+          if (paused) pauseAt = performance.now();
+          else start += performance.now() - pauseAt;
+        }
+      });
+      function tick(now) {
+        if (!paused) {
+          const t = (now - start) / 1000;
+          try {
+            ctx.save();
+            ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+            fn(ctx, w, h, t, state);
+            ctx.restore();
+          } catch (e) {
+            const el = document.createElement('div');
+            el.className = 'err';
+            el.textContent = '动效预览渲染异常：' + (e && e.message ? e.message : String(e));
+            document.body.appendChild(el);
+            return;
+          }
+        }
+        requestAnimationFrame(tick);
+      }
+      requestAnimationFrame(tick);
+    })();
+  </script>
+</body>
+</html>`
+  return { success: true, html, id: found.id, name: found.name }
+}
 
 export function loadCodeAnimIndex(): CodeAnimIndex {
   if (cachedIndex) return cachedIndex
@@ -69,12 +223,12 @@ export function listCodeAnimStyles(opts?: {
   const hasStill = opts?.hasStill === true
   const limit = Math.max(1, Math.min(100, Number(opts?.limit) || 24))
 
-  let list = idx.items
+  let list = idx.items.filter((it) => String(it.name || '').trim().length > 0)
   if (series) {
     list = list.filter((it) => it.series.toUpperCase() === series)
   }
   if (hasStill) {
-    list = list.filter((it) => it.hasStill)
+    list = list.filter((it) => it.hasStill || !!extractAgStyleSnippet(it))
   }
   if (featuredOnly) {
     list = list.filter((it) => it.featured)
@@ -91,7 +245,7 @@ export function listCodeAnimStyles(opts?: {
           else if (hay.includes(t)) score += 10
         }
         if (score > 0 && it.featured) score += 4
-        if (score > 0 && it.hasStill) score += 2
+        if (score > 0 && (it.hasStill || !!extractAgStyleSnippet(it))) score += 2
         return { it, score }
       })
       .filter((x) => x.score > 0)
@@ -99,24 +253,35 @@ export function listCodeAnimStyles(opts?: {
     list = scored.map((x) => x.it)
   } else if (!series && !featuredOnly) {
     const featured = list.filter((it) => it.featured)
-    const rest = list.filter((it) => !it.featured && it.hasStill)
+    const rest = list.filter((it) => !it.featured && (it.hasStill || !!extractAgStyleSnippet(it)))
     list = [...featured, ...rest]
+  } else if (series) {
+    list = [...list].sort((a, b) => {
+      const aScore = (a.hasStill || !!extractAgStyleSnippet(a) ? 2 : 0) + (a.featured ? 1 : 0)
+      const bScore = (b.hasStill || !!extractAgStyleSnippet(b) ? 2 : 0) + (b.featured ? 1 : 0)
+      return bScore - aScore
+    })
   }
 
   const matched = list.length
-  const items = list.slice(0, limit).map((it) => ({
-    id: it.id,
-    name: it.name,
-    series: it.series,
-    category: it.category,
-    summary: it.summary,
-    suitable: it.suitable,
-    keywords: it.keywords,
-    hasStill: it.hasStill,
-    hasCode: it.hasCode,
-    featured: it.featured,
-    stillUrl: it.stillPath ? `/digital-human-studio/code-anim/still?path=${encodeURIComponent(it.stillPath)}` : '',
-  }))
+  const items = list.slice(0, limit).map((it) => {
+    const hasLivePreview = !!extractAgStyleSnippet(it)
+    return {
+      id: it.id,
+      name: it.name,
+      series: it.series,
+      category: it.category,
+      summary: it.summary,
+      suitable: it.suitable,
+      keywords: it.keywords,
+      hasStill: it.hasStill,
+      hasCode: it.hasCode,
+      hasLivePreview,
+      featured: it.featured,
+      stillUrl: it.stillPath ? `/digital-human-studio/code-anim/still?path=${encodeURIComponent(it.stillPath)}` : '',
+      previewUrl: hasLivePreview ? `/digital-human-studio/code-anim/preview?id=${encodeURIComponent(it.id)}` : '',
+    }
+  })
 
   return {
     success: true,
@@ -152,6 +317,7 @@ export function getCodeAnimStyle(idOrQuery: string, orientation: 'vertical' | 'h
   }
   const prompt = readFileSync(absMd, 'utf8')
   const stillAbs = found.stillPath ? resolve(STYLES_ROOT, found.stillPath) : ''
+  const hasLivePreview = !!extractAgStyleSnippet(found)
   const aspectHint =
     orientation === 'vertical'
       ? '【竖屏口播适配要求】画幅 1080×1920（9:16 竖屏）；左右安全边距严格 ≥ 72px（所有文字与卡片 X 坐标落在 72~1008 内，严禁贴边裁字）；顶部留白 ≥ 180px；底部预留 ≥ 380px（Y ≤ 1540）作语音字幕区，不要在动画底部再写重复的小总结句；主标题 64~96px、卡片正文 ≥ 32px，每 2~4 秒只聚焦 1 个视觉重点（严禁一屏塞 5 条以上小字聊天框/密表格）；严格保留本风格的配色、底纹质感与动效语法；必须暴露全局 window.draw(t)（t 为秒）与 window.__T_END = 总秒数，支持 ?t=秒 定位。'
@@ -173,7 +339,9 @@ export function getCodeAnimStyle(idOrQuery: string, orientation: 'vertical' | 'h
     suitable: found.suitable,
     hasStill: found.hasStill,
     hasCode: found.hasCode,
+    hasLivePreview,
     stillUrl: found.stillPath ? `/digital-human-studio/code-anim/still?path=${encodeURIComponent(found.stillPath)}` : '',
+    previewUrl: hasLivePreview ? `/digital-human-studio/code-anim/preview?id=${encodeURIComponent(found.id)}` : '',
     stillFilePath: stillAbs && existsSync(stillAbs) ? stillAbs : '',
     aspectHint,
     subtitleGuideline,

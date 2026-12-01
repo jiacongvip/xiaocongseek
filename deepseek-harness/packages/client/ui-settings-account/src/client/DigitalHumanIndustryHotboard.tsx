@@ -2,7 +2,16 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { useRecordRail } from './DigitalHumanRecordRail.tsx'
 import { DigitalHumanDeskModal } from './DigitalHumanDeskModal.tsx'
+import { DigitalHumanStoryboardModal } from './DigitalHumanStoryboardModal.tsx'
 import css from './DigitalHumanVideoDownload.module.css'
+import {
+  SCRIPT_ANGLES,
+  type ScriptAngleId,
+  applySafeReplacements,
+  buildFallbackDraftScript,
+  detectRiskyWords,
+  estimateSpokenDuration,
+} from './script-radar-tools.ts'
 import {
   collectFailureClerkMessage,
   collectFailureDetails,
@@ -68,11 +77,38 @@ type McTask = {
   materials?: { id: string; name: string; slot: string }[]
 }
 
+type SpaceOption = {
+  id: string
+  name: string
+}
+
+export type WatchCreatorPayload = {
+  name: string
+  platform: 'xhs' | 'dy'
+  sampleTitle?: string
+  sampleUrl?: string
+  likedCount?: string
+  commentCount?: string
+}
+
+type DraftRecord = {
+  script: string
+  titles?: string[]
+  coverText?: string
+  fromAi?: boolean
+  model?: string
+  note?: string
+}
+
 type Props = {
   spaceId: string
   companyName: string
+  spaces?: SpaceOption[]
+  onSelectSpace?: (id: string) => void
   onOpenMaterials: () => void
   onPickCompany?: () => void
+  onAskAi?: (prompt: string) => void | Promise<unknown>
+  onWatchCreator?: (creator: WatchCreatorPayload) => void | Promise<unknown>
 }
 
 const SLOTS: { id: SlotId; label: string }[] = [
@@ -81,20 +117,87 @@ const SLOTS: { id: SlotId; label: string }[] = [
   { id: 'logo', label: 'Logo' },
 ]
 
+const INDUSTRY_PRESETS: { label: string; query: string }[] = [
+  { label: '家政维修', query: '家政 维修 保洁' },
+  { label: '餐饮', query: '餐饮 探店 实体店' },
+  { label: '建材家装', query: '装修 建材 全屋定制' },
+  { label: '美业', query: '美业 美甲 皮肤管理' },
+  { label: '本地生活', query: '本地生活 同城 门店引流' },
+  { label: '电商', query: '电商 爆款 选品' },
+]
+
 async function readJson(response: Response) {
   const value = await response.json().catch(() => ({}))
   return { response, value }
 }
 
-export function DigitalHumanIndustryHotboard({ spaceId, companyName, onOpenMaterials, onPickCompany }: Props) {
-  void companyName
+function buildHotboardScriptPrompt(
+  hit: Hit,
+  companyName: string,
+  platform: 'xhs' | 'dy',
+  draftScript?: string,
+  targetMode: 'chat' | 'digital-human' | 'code-anim' = 'chat',
+): string {
+  const platformLabel = platform === 'dy' ? '抖音' : '小红书'
+  if (targetMode === 'digital-human' && draftScript?.trim()) {
+    return [
+      `请直接使用以下已定稿的口播文案，为「${companyName || '当前公司'}」生成一条数字人口播成片（9:16 竖屏，配自然字幕与背景音乐）：`,
+      '',
+      `标题参考：${hit.title || '行业热点口播'}`,
+      '',
+      '【口播正文】',
+      draftScript.trim(),
+    ].join('\n')
+  }
+  if (targetMode === 'code-anim' && draftScript?.trim()) {
+    return [
+      `请用「代码动画（Remotion / 信息图或动效风格）」为「${companyName || '当前公司'}」制作一条 9:16 竖屏短视频，口播文案如下，请先匹配合适风格并生成动画成片：`,
+      '',
+      `主题：${hit.title || '行业热点动画'}`,
+      '',
+      '【口播正文】',
+      draftScript.trim(),
+    ].join('\n')
+  }
+  const lines = [
+    `请结合「${companyName || '当前公司'}」的公司档案，使用 short-video-copywriter 技能，把下面这条${platformLabel}行业热点改写成适合我出镜拍摄的短视频口播稿：`,
+    '',
+    `- 热点标题：${hit.title || '未命名热点'}`,
+    `- 来源平台：${platformLabel}`,
+    hit.nickname ? `- 原作者：${hit.nickname}` : '',
+    `- 互动参考：点赞 ${hit.likedCount || 0} / 评论 ${hit.commentCount || 0}`,
+    hit.url ? `- 参考链接：${hit.url}` : '',
+    draftScript?.trim() ? `\n当前工作台草稿（可在此基础上进一步打磨）：\n${draftScript.trim()}` : '',
+    '',
+    '要求：',
+    '1. 先读取当前公司档案（对外身份、主营卖点、客户痛点、语气口吻与禁忌词），贴合真实业务事实，不要编造数据；',
+    '2. 保留这个热点的流量切入点与前 3 秒钩子逻辑，但自然落回到我的产品/服务和结尾引导动作；',
+    '3. 输出可直接照着念的完整口播稿（30–45 秒左右），并附 3 个备选标题和 1 句封面大字。',
+  ].filter(Boolean)
+  return lines.join('\n')
+}
+
+export function DigitalHumanIndustryHotboard({
+  spaceId,
+  companyName,
+  spaces,
+  onSelectSpace,
+  onOpenMaterials,
+  onPickCompany,
+  onAskAi,
+  onWatchCreator,
+}: Props) {
   const [preview, setPreview] = useState<Preview | null>(null)
   const [board, setBoard] = useState<Board | null>(null)
   const [keywords, setKeywords] = useState('')
+  const [customTagInput, setCustomTagInput] = useState('')
   const [platform, setPlatform] = useState<'xhs' | 'dy'>('xhs')
   const [slot, setSlot] = useState<SlotId>('product')
   const [busy, setBusy] = useState(false)
-  const [downloadBusy, setDownloadBusy] = useState(false)
+  const [downloadBusyId, setDownloadBusyId] = useState('')
+  const [scriptBusyId, setScriptBusyId] = useState('')
+  const [rewriteBusy, setRewriteBusy] = useState(false)
+  const [watchBusy, setWatchBusy] = useState(false)
   const [error, setError] = useState('')
   const [notice, setNotice] = useState('')
   const [setup, setSetup] = useState<string[]>([])
@@ -103,6 +206,10 @@ export function DigitalHumanIndustryHotboard({ spaceId, companyName, onOpenMater
   const [selectedTaskId, setSelectedTaskId] = useState('')
   const [dialogOpen, setDialogOpen] = useState(false)
   const [selectedHit, setSelectedHit] = useState<Hit | null>(null)
+  const [angle, setAngle] = useState<ScriptAngleId>('pain')
+  const [drafts, setDrafts] = useState<Record<string, DraftRecord>>({})
+  const [storyboardOpen, setStoryboardOpen] = useState(false)
+  const [copiedScript, setCopiedScript] = useState(false)
   const live = useRef(true)
   const spaceRef = useRef(spaceId)
   const writing = useRef(false)
@@ -117,8 +224,17 @@ export function DigitalHumanIndustryHotboard({ spaceId, companyName, onOpenMater
     )
     if (!response.ok || value?.success === false) return
     setPreview(value.preview || null)
-    setBoard(value.board || null)
-    setKeywords((current) => current.trim() ? current : String(value.preview?.query || ''))
+    const nextBoard = value.board || null
+    setBoard(nextBoard)
+    if (nextBoard?.hits?.length) {
+      setSelectedHit((curr) => curr || nextBoard.hits[0])
+    }
+    const previewQuery = String(value.preview?.query || '').trim()
+    setKeywords((current) => {
+      if (current.trim()) return current
+      if (value.preview?.usedFallback) return ''
+      return previewQuery
+    })
     const pending = value?.capability?.pendingSetup
     setSetup(Array.isArray(pending) ? pending : [])
     setConfigured(value?.capability?.configured !== false)
@@ -139,8 +255,11 @@ export function DigitalHumanIndustryHotboard({ spaceId, companyName, onOpenMater
     setError('')
     setNotice('')
     setKeywords('')
+    setCustomTagInput('')
     setBoard(null)
     setPreview(null)
+    setSelectedHit(null)
+    setDrafts({})
     void loadBoard().catch(() => {})
     void refreshMedia().catch(() => {})
     return () => {
@@ -154,8 +273,39 @@ export function DigitalHumanIndustryHotboard({ spaceId, companyName, onOpenMater
     return () => clearInterval(timer)
   }, [tasks, refreshMedia])
 
-  const refreshBoard = async () => {
-    const kw = keywords.trim()
+  const keywordTokens = useMemo(
+    () => keywords.split(/[\s,，、]+/).map((item) => item.trim()).filter(Boolean),
+    [keywords],
+  )
+
+  const togglePreset = (query: string) => {
+    setKeywords((curr) => (curr.trim() === query ? '' : query))
+  }
+
+  const addCustomKeyword = () => {
+    const val = customTagInput.trim()
+    if (!val) return
+    setKeywords((curr) => {
+      const existing = curr.split(/[\s,，、]+/).map((item) => item.trim()).filter(Boolean)
+      if (existing.includes(val)) return curr
+      return [...existing, val].join(' ')
+    })
+    setCustomTagInput('')
+  }
+
+  const removeKeywordToken = (token: string) => {
+    setKeywords((curr) => curr.split(/[\s,，、]+/).map((item) => item.trim()).filter((item) => item && item !== token).join(' '))
+  }
+
+  const refreshBoard = async (overrideKeywords?: string) => {
+    const pendingInput = customTagInput.trim()
+    let kw = (overrideKeywords !== undefined ? overrideKeywords : keywords).trim()
+    if (overrideKeywords === undefined && pendingInput) {
+      const merged = [...new Set([...keywordTokens, pendingInput])]
+      kw = merged.join(' ')
+      setKeywords(kw)
+      setCustomTagInput('')
+    }
     if (writing.current || busy) return
     const requestSpaceId = spaceId
     writing.current = true
@@ -179,11 +329,15 @@ export function DigitalHumanIndustryHotboard({ spaceId, companyName, onOpenMater
       )
       if (!shouldApplyAsyncResult({ requestSpaceId, currentSpaceId: spaceRef.current, live: live.current })) return
       if (!response.ok || value?.success === false) {
-        throw new Error(collectSubmitErrorFromResult(value, '热榜刷新失败'))
+        const baseErr = collectSubmitErrorFromResult(value, '热榜刷新失败')
+        const step = String(value?.task?.nextStep || '').trim()
+        throw new Error(step && !baseErr.includes(step) ? `${baseErr}（${step}）` : baseErr)
       }
       setPreview(value.preview || null)
-      setBoard(value.board || null)
-      setNotice(`已刷新 ${value.board?.hits?.length || 0} 条。`)
+      const nextBoard = value.board || null
+      setBoard(nextBoard)
+      setSelectedHit(nextBoard?.hits?.[0] || null)
+      setNotice(`已更新 ${nextBoard?.hits?.length || 0} 条行业热门内容。`)
       await refreshMedia()
     } catch (reason) {
       if (shouldApplyAsyncResult({ requestSpaceId, currentSpaceId: spaceRef.current, live: live.current })) {
@@ -197,10 +351,11 @@ export function DigitalHumanIndustryHotboard({ spaceId, companyName, onOpenMater
 
   const startDownload = async (hit: Hit) => {
     const url = String(hit.url || '').trim()
-    if (!url || downloadBusy) return
+    const key = `${hit.rank}-${hit.url || hit.title}`
+    if (!url || !!downloadBusyId) return
     const requestSpaceId = spaceId
     setSelectedHit(hit)
-    setDownloadBusy(true)
+    setDownloadBusyId(key)
     setError('')
     setNotice('')
     try {
@@ -214,7 +369,7 @@ export function DigitalHumanIndustryHotboard({ spaceId, companyName, onOpenMater
       )
       if (!shouldApplyAsyncResult({ requestSpaceId, currentSpaceId: spaceRef.current, live: live.current })) return
       if (!response.ok || value?.success === false) {
-        throw new Error(collectVisibleSubmitError(value?.error || value?.task?.error, '下载没成功'))
+        throw new Error(collectVisibleSubmitError(value?.error || value?.task?.error, '入素材库失败'))
       }
       if (value?.task?.id) {
         submissionRef.current = { spaceId: requestSpaceId, taskId: value.task.id }
@@ -225,14 +380,189 @@ export function DigitalHumanIndustryHotboard({ spaceId, companyName, onOpenMater
       await refreshMedia()
     } catch (reason) {
       if (shouldApplyAsyncResult({ requestSpaceId, currentSpaceId: spaceRef.current, live: live.current })) {
-        setError(collectVisibleSubmitError(reason instanceof Error ? reason.message : '', '下载没成功'))
+        setError(collectVisibleSubmitError(reason instanceof Error ? reason.message : '', '入素材库失败'))
       }
     } finally {
-      setDownloadBusy(false)
+      setDownloadBusyId('')
     }
   }
 
   const hits = board?.hits || []
+  const activeHit = useMemo(() => {
+    if (!hits.length) return null
+    if (selectedHit) {
+      const matched = hits.find((item) => item.url === selectedHit.url && item.title === selectedHit.title)
+      if (matched) return matched
+    }
+    return hits[0]
+  }, [hits, selectedHit])
+
+  const activeHitKey = activeHit ? `${activeHit.rank}-${activeHit.url || activeHit.title}` : ''
+  const draftKey = activeHitKey ? `${activeHitKey}::${angle}` : ''
+
+  const currentDraft: DraftRecord = useMemo(() => {
+    if (!activeHit) return { script: '' }
+    if (drafts[draftKey]) return drafts[draftKey]
+    return {
+      script: buildFallbackDraftScript({
+        title: activeHit.title || '行业热点',
+        companyName,
+        angle,
+        author: activeHit.nickname,
+      }),
+      fromAi: false,
+    }
+  }, [activeHit, drafts, draftKey, companyName, angle])
+
+  const riskyHits = useMemo(() => detectRiskyWords(currentDraft.script), [currentDraft.script])
+  const spokenDuration = useMemo(() => estimateSpokenDuration(currentDraft.script), [currentDraft.script])
+
+  const updateCurrentDraftScript = (nextScript: string) => {
+    if (!draftKey) return
+    setDrafts((prev) => ({
+      ...prev,
+      [draftKey]: {
+        ...(prev[draftKey] || currentDraft),
+        script: nextScript,
+      },
+    }))
+  }
+
+  const handleAiRewrite = async (targetAngle: ScriptAngleId = angle) => {
+    if (!activeHit || rewriteBusy) return
+    const requestSpaceId = spaceId
+    const targetDraftKey = `${activeHitKey}::${targetAngle}`
+    setRewriteBusy(true)
+    setError('')
+    setNotice('')
+    try {
+      const { response, value } = await readJson(
+        await fetch('/digital-human-studio/hotboard/rewrite', {
+          method: 'POST',
+          headers: { 'content-type': 'application/json' },
+          credentials: 'same-origin',
+          body: JSON.stringify({
+            space: requestSpaceId,
+            title: activeHit.title || '',
+            author: activeHit.nickname || '',
+            platform,
+            angle: targetAngle,
+            likedCount: activeHit.likedCount,
+            commentCount: activeHit.commentCount,
+            url: activeHit.url || '',
+            mode: 'hotboard',
+          }),
+        }),
+      )
+      if (!shouldApplyAsyncResult({ requestSpaceId, currentSpaceId: spaceRef.current, live: live.current })) return
+      if (!response.ok || value?.success === false) {
+        throw new Error(value?.error || 'AI 改写失败')
+      }
+      if (value.fallback || !value.script) {
+        const fallbackText = buildFallbackDraftScript({
+          title: activeHit.title || '行业热点',
+          companyName,
+          angle: targetAngle,
+          author: activeHit.nickname,
+        })
+        setDrafts((prev) => ({
+          ...prev,
+          [targetDraftKey]: {
+            script: fallbackText,
+            fromAi: false,
+            note: value.reason || '当前未连大模型，已生成本地口播骨架，可直接编辑',
+          },
+        }))
+        setNotice(value.reason || '已生成本地口播骨架，可直接修改使用。')
+      } else {
+        setDrafts((prev) => ({
+          ...prev,
+          [targetDraftKey]: {
+            script: value.script,
+            titles: Array.isArray(value.titles) ? value.titles : undefined,
+            coverText: value.coverText || undefined,
+            fromAi: true,
+            model: value.model || undefined,
+            note: '',
+          },
+        }))
+        setNotice(`已结合「${companyName || '当前公司'}」档案完成 AI 改写。`)
+      }
+    } catch (reason) {
+      if (shouldApplyAsyncResult({ requestSpaceId, currentSpaceId: spaceRef.current, live: live.current })) {
+        setError(reason instanceof Error ? reason.message : 'AI 改写失败')
+      }
+    } finally {
+      setRewriteBusy(false)
+    }
+  }
+
+  const handleSafeReplace = () => {
+    const { text, replacedCount } = applySafeReplacements(currentDraft.script)
+    if (replacedCount > 0) {
+      updateCurrentDraftScript(text)
+      setNotice(`已自动替换 ${replacedCount} 处限流风险词。`)
+    }
+  }
+
+  const handleCopyScript = async () => {
+    if (!currentDraft.script.trim()) return
+    try {
+      await navigator.clipboard.writeText(currentDraft.script)
+      setCopiedScript(true)
+      setTimeout(() => setCopiedScript(false), 1800)
+    } catch { /* ignore */ }
+  }
+
+  const writeScriptFromHit = async (hit: Hit, targetMode: 'chat' | 'digital-human' | 'code-anim' = 'chat') => {
+    const key = `${hit.rank}-${hit.url || hit.title}`
+    if (scriptBusyId) return
+    setSelectedHit(hit)
+    setError('')
+    if (!onAskAi) {
+      setError('当前环境暂不支持直接发送到对话')
+      return
+    }
+    setScriptBusyId(`${key}:${targetMode}`)
+    try {
+      const hitDraft = hit.url === activeHit?.url && hit.title === activeHit?.title ? currentDraft.script : ''
+      const prompt = buildHotboardScriptPrompt(hit, companyName, platform, hitDraft, targetMode)
+      await onAskAi(prompt)
+      setNotice(
+        targetMode === 'digital-human'
+          ? '已将口播稿发往创作对话，准备生成数字人口播视频。'
+          : targetMode === 'code-anim'
+            ? '已将口播稿发往创作对话，准备生成代码动画成片。'
+            : '已把热点与公司档案发往对话，AI 正在为你改写口播稿。',
+      )
+    } catch (reason) {
+      setError(reason instanceof Error ? reason.message : '发送到对话失败')
+    } finally {
+      setScriptBusyId('')
+    }
+  }
+
+  const handleWatchActiveCreator = async () => {
+    if (!activeHit?.nickname || !onWatchCreator || watchBusy) return
+    setWatchBusy(true)
+    setError('')
+    try {
+      await onWatchCreator({
+        name: activeHit.nickname,
+        platform,
+        sampleTitle: activeHit.title,
+        sampleUrl: activeHit.url,
+        likedCount: activeHit.likedCount,
+        commentCount: activeHit.commentCount,
+      })
+      setNotice(`已将「${activeHit.nickname}」加入对标盯盘库。`)
+    } catch (reason) {
+      setError(reason instanceof Error ? reason.message : '加入盯盘失败')
+    } finally {
+      setWatchBusy(false)
+    }
+  }
+
   const selectedTask = tasks.find((item) => item.id === selectedTaskId)
   const selectedFailure = collectFailureKind(selectedTask)
   const failureMessage = collectFailureClerkMessage(selectedFailure, selectedTask)
@@ -246,7 +576,7 @@ export function DigitalHumanIndustryHotboard({ spaceId, companyName, onOpenMater
       id: `${hit.rank}-${hit.url || hit.title}`,
       title: (hit.title || '条目').slice(0, 28),
       meta: `赞 ${hit.likedCount || 0} · 评 ${hit.commentCount || 0}`,
-      selected: selectedHit?.url === hit.url && selectedHit?.title === hit.title,
+      selected: activeHit?.url === hit.url && activeHit?.title === hit.title,
       onClick: () => setSelectedHit(hit),
     })),
   })
@@ -278,20 +608,22 @@ export function DigitalHumanIndustryHotboard({ spaceId, companyName, onOpenMater
   if (!spaceId) {
     return (
       <section className={css.root} aria-label={HOTBOARD_TITLE}>
-        <div className={css.panel}>
-          <h2>先选公司</h2>
-          <p className={css.lead}>热榜按这家公司的行业词来搜。</p>
+        <div className={css.hotboardEmpty}>
+          <span className={css.hotboardEmptyIcon} aria-hidden="true">
+            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round">
+              <path d="M12 2l2.9 6.26L22 9.27l-5 4.87L18.18 22 12 18.56 5.82 22 7 14.14l-5-4.87 7.1-1.01z" />
+            </svg>
+          </span>
+          <b>先选择一家公司</b>
+          <small>热榜会结合这家公司的行业与档案，帮你找高互动选题并一键改写口播。</small>
           {onPickCompany ? (
-            <div className={css.actions}>
-              <button type="button" className={css.ghost} onClick={onPickCompany}>选择公司</button>
-            </div>
+            <button type="button" className={css.primary} onClick={onPickCompany}>选择公司</button>
           ) : null}
         </div>
       </section>
     )
   }
 
-  const chips = (preview?.parts || board?.parts || []).filter(Boolean)
   const at = formatHotboardTime(board?.collectedAt)
 
   return (
@@ -302,75 +634,385 @@ export function DigitalHumanIndustryHotboard({ spaceId, companyName, onOpenMater
       {error ? <p className={css.error} role="alert">{error}</p> : null}
       {notice ? <p className={`${css.banner} ${css.bannerOk}`} role="status">{notice}</p> : null}
 
-      <div className={css.panel}>
-        <h2>{HOTBOARD_TITLE}</h2>
-        <p className={css.lead}>{HOTBOARD_DISCLAIMER}</p>
-        {preview?.usedFallback ? <p className={css.hint}>{HOTBOARD_FALLBACK_HINT}</p> : null}
-        {chips.length ? (
-          <div className={css.row}>
-            {chips.map((chip) => <span key={chip} className={css.chip}>{chip}</span>)}
-            {at ? <span className={css.hint}>{at}</span> : null}
+      {/* 顶部紧凑 2 行工具栏 */}
+      <div className={css.hotboardBar}>
+        <div className={css.hotboardBarRow}>
+          {spaces && spaces.length > 1 && onSelectSpace ? (
+            <select
+              className={css.hotboardSelect}
+              aria-label="切换公司"
+              value={spaceId}
+              disabled={busy}
+              onChange={(event) => onSelectSpace(event.target.value)}
+            >
+              {spaces.map((item) => (
+                <option key={item.id} value={item.id}>{item.name}</option>
+              ))}
+            </select>
+          ) : (
+            <span className={css.hotboardCompanyBadge}>{companyName || '当前公司'}</span>
+          )}
+
+          <div className={css.hotboardSearchBox}>
+            <input
+              value={customTagInput}
+              disabled={busy}
+              placeholder="输入行业关键词，回车添加…"
+              aria-label="添加行业词"
+              onChange={(event) => setCustomTagInput(event.target.value)}
+              onKeyDown={(event) => {
+                if (event.key === 'Enter') {
+                  event.preventDefault()
+                  if (customTagInput.trim()) {
+                    const next = [...new Set([...keywordTokens, customTagInput.trim()])].join(' ')
+                    setKeywords(next)
+                    setCustomTagInput('')
+                  } else {
+                    void refreshBoard()
+                  }
+                }
+              }}
+            />
+            {customTagInput.trim() ? (
+              <button type="button" className={css.hotboardAddBtn} onClick={addCustomKeyword}>+ 加词</button>
+            ) : null}
           </div>
-        ) : null}
-        <label className={css.field}>
-          行业词
-          <input
-            value={keywords}
-            disabled={busy}
-            placeholder="瓷砖 岩板"
-            onChange={(event) => setKeywords(event.target.value)}
-          />
-        </label>
-        <label className={css.field}>
-          平台
-          <select value={platform} disabled={busy} onChange={(event) => setPlatform(event.target.value as 'xhs' | 'dy')}>
-            <option value="xhs">小红书（默认最热）</option>
-            <option value="dy">抖音</option>
-          </select>
-        </label>
-        <label className={css.field}>
-          入库用途
-          <select value={slot} disabled={downloadBusy} onChange={(event) => setSlot(event.target.value as SlotId)}>
-            {SLOTS.map((item) => (
-              <option key={item.id} value={item.id}>{item.label}</option>
-            ))}
-          </select>
-        </label>
-        <div className={css.actions} style={{ marginTop: 12 }}>
-          <button type="button" className={css.primary} disabled={busy || configured === false} onClick={() => void refreshBoard()}>
+
+          <div className={css.toolTabs} role="tablist" aria-label="热榜平台">
+            <button
+              type="button"
+              role="tab"
+              aria-selected={platform === 'xhs'}
+              className={platform === 'xhs' ? `${css.toolTab} ${css.toolTabOn}` : css.toolTab}
+              disabled={busy}
+              onClick={() => setPlatform('xhs')}
+            >
+              小红书
+            </button>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={platform === 'dy'}
+              className={platform === 'dy' ? `${css.toolTab} ${css.toolTabOn}` : css.toolTab}
+              disabled={busy}
+              onClick={() => setPlatform('dy')}
+            >
+              抖音
+            </button>
+          </div>
+
+          <button
+            type="button"
+            className={css.primary}
+            disabled={busy || configured === false}
+            onClick={() => void refreshBoard()}
+          >
             {busy ? HOTBOARD_REFRESHING : HOTBOARD_REFRESH}
           </button>
         </div>
+
+        <div className={css.hotboardTagsRow}>
+          <span className={css.hotboardTagsLabel}>行业</span>
+          {INDUSTRY_PRESETS.map((preset) => {
+            const active = keywords.trim() === preset.query
+            return (
+              <button
+                key={preset.label}
+                type="button"
+                className={active ? `${css.hotboardTag} ${css.hotboardTagOn}` : css.hotboardTag}
+                disabled={busy}
+                onClick={() => togglePreset(preset.query)}
+              >
+                {preset.label}
+              </button>
+            )
+          })}
+          {keywordTokens.length > 0 ? (
+            <>
+              <span className={css.hotboardTagsDivider} aria-hidden="true" />
+              {keywordTokens.map((token) => (
+                <button
+                  key={token}
+                  type="button"
+                  className={css.hotboardActiveChip}
+                  disabled={busy}
+                  title="点击移除该词"
+                  onClick={() => removeKeywordToken(token)}
+                >
+                  {token}
+                  <span aria-hidden="true">×</span>
+                </button>
+              ))}
+            </>
+          ) : null}
+          {at ? <span className={css.hotboardTime}>更新于 {at}</span> : null}
+        </div>
+        {preview?.usedFallback && !keywordTokens.length ? (
+          <p className={css.hotboardSubHint}>{HOTBOARD_FALLBACK_HINT}</p>
+        ) : (
+          <p className={css.hotboardSubHint}>{HOTBOARD_DISCLAIMER}</p>
+        )}
       </div>
 
-      <div className={css.panel}>
-        {!hits.length ? (
-          <p className={css.empty}>{HOTBOARD_EMPTY}</p>
-        ) : (
-          <ol className={css.rankList}>
-            {hits.map((hit) => (
-              <li key={`${hit.rank}-${hit.url || hit.title}`} className={css.rankRow}>
-                <span className={css.rankNum}>{hit.rank}</span>
-                <div className={css.rankBody}>
-                  <b>{hit.title || '条目'}</b>
-                  <small>
-                    {hit.nickname ? `${hit.nickname} · ` : ''}
-                    赞 {hit.likedCount || 0} · 评 {hit.commentCount || 0}
-                  </small>
+      {/* 主体：加载骨架屏 / 空态引导 / 左雷达 + 右转化改写抽屉 */}
+      {busy && hits.length === 0 ? (
+        <div className={css.hotboardSplit}>
+          <div className={css.hotboardList}>
+            {[1, 2, 3, 4].map((idx) => (
+              <div key={idx} className={css.skeletonCard} aria-hidden="true">
+                <div className={css.skeletonLine} style={{ width: '74%' }} />
+                <div className={css.skeletonLine} style={{ width: '42%', height: 10 }} />
+              </div>
+            ))}
+          </div>
+          <div className={css.hotboardDetail}>
+            <div className={css.skeletonLine} style={{ width: '58%', height: 18 }} />
+            <div className={css.skeletonLine} style={{ width: '88%' }} />
+            <div className={css.skeletonLine} style={{ width: '65%' }} />
+          </div>
+        </div>
+      ) : hits.length === 0 ? (
+        <div className={css.hotboardEmpty}>
+          <span className={css.hotboardEmptyIcon} aria-hidden="true">
+            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round">
+              <path d="M12 2l2.9 6.26L22 9.27l-5 4.87L18.18 22 12 18.56 5.82 22 7 14.14l-5-4.87 7.1-1.01z" />
+            </svg>
+          </span>
+          <b>{HOTBOARD_TITLE}待刷新</b>
+          <small>{HOTBOARD_EMPTY}</small>
+          <button
+            type="button"
+            className={css.primary}
+            disabled={busy || configured === false}
+            onClick={() => void refreshBoard()}
+          >
+            {busy ? HOTBOARD_REFRESHING : HOTBOARD_REFRESH}
+          </button>
+        </div>
+      ) : (
+        <div className={css.hotboardSplit}>
+          <ol className={css.hotboardList}>
+            {hits.map((hit, idx) => {
+              const key = `${hit.rank}-${hit.url || hit.title}`
+              const isSelected = activeHit?.url === hit.url && activeHit?.title === hit.title
+              const isDownloading = downloadBusyId === key
+              const isWriting = scriptBusyId.startsWith(`${key}:`)
+              return (
+                <li
+                  key={key}
+                  className={isSelected ? `${css.hotboardCard} ${css.hotboardCardOn}` : css.hotboardCard}
+                  onClick={() => setSelectedHit(hit)}
+                >
+                  <span className={css.hotboardRank} data-top={idx < 3 ? 'on' : undefined}>
+                    {hit.rank ?? idx + 1}
+                  </span>
+                  <div className={css.hotboardCardBody}>
+                    <b>{hit.title || '热门内容'}</b>
+                    <small>
+                      {hit.nickname ? `${hit.nickname} · ` : ''}
+                      赞 {hit.likedCount || 0} · 评 {hit.commentCount || 0}
+                    </small>
+                    <div className={css.hotboardCardActions} onClick={(event) => event.stopPropagation()}>
+                      <button
+                        type="button"
+                        className={css.hotboardActionPrimary}
+                        disabled={!!scriptBusyId || !onAskAi}
+                        onClick={() => void writeScriptFromHit(hit, 'chat')}
+                      >
+                        {isWriting ? '发送中…' : '按档案写口播'}
+                      </button>
+                      <button
+                        type="button"
+                        className={css.hotboardActionGhost}
+                        disabled={!!downloadBusyId || !hit.url}
+                        onClick={() => void startDownload(hit)}
+                      >
+                        {isDownloading ? '入库中…' : '入素材库'}
+                      </button>
+                    </div>
+                  </div>
+                </li>
+              )
+            })}
+          </ol>
+
+          {activeHit ? (
+            <aside className={css.hotboardDetail} aria-label="热点拆解与转化">
+              <div className={css.hotboardDetailHead}>
+                <span className={css.hotboardPlatformPill}>
+                  {platform === 'dy' ? '抖音' : '小红书'} · TOP {activeHit.rank ?? 1}
+                </span>
+                <div className={css.hotboardDetailHeadLinks}>
+                  {activeHit.nickname && onWatchCreator ? (
+                    <button
+                      type="button"
+                      className={css.hotboardWatchBtn}
+                      disabled={watchBusy}
+                      onClick={() => void handleWatchActiveCreator()}
+                    >
+                      {watchBusy ? '加入中…' : '+ 盯盘此作者'}
+                    </button>
+                  ) : null}
+                  {activeHit.url ? (
+                    <a className={css.hotboardExtLink} href={activeHit.url} target="_blank" rel="noreferrer">
+                      原文 ↗
+                    </a>
+                  ) : null}
                 </div>
+              </div>
+
+              <h3 className={css.hotboardDetailTitle}>{activeHit.title || '热门内容'}</h3>
+
+              <div className={css.hotboardMetrics}>
+                {activeHit.nickname ? (
+                  <span className={css.tagMuted}>作者：{activeHit.nickname}</span>
+                ) : null}
+                <span className={css.tag}>点赞 {activeHit.likedCount || 0}</span>
+                <span className={css.tagMuted}>评论 {activeHit.commentCount || 0}</span>
+              </div>
+
+              {/* 三角度切换 + AI 按档案实时改写 */}
+              <div className={css.rewriteBox}>
+                <div className={css.rewriteHead}>
+                  <div className={css.toolTabs} role="tablist" aria-label="口播改写角度">
+                    {SCRIPT_ANGLES.map((item) => (
+                      <button
+                        key={item.id}
+                        type="button"
+                        role="tab"
+                        aria-selected={angle === item.id}
+                        className={angle === item.id ? `${css.toolTab} ${css.toolTabOn}` : css.toolTab}
+                        disabled={rewriteBusy}
+                        title={item.hint}
+                        onClick={() => setAngle(item.id)}
+                      >
+                        {item.label}
+                      </button>
+                    ))}
+                  </div>
+                  <button
+                    type="button"
+                    className={css.hotboardActionPrimary}
+                    disabled={rewriteBusy}
+                    onClick={() => void handleAiRewrite(angle)}
+                  >
+                    {rewriteBusy ? 'AI 改写中…' : 'AI 改写'}
+                  </button>
+                </div>
+
+                {currentDraft.titles?.length ? (
+                  <div className={css.rewriteTitles}>
+                    <span>备选标题：</span>
+                    {currentDraft.titles.slice(0, 2).map((t, i) => (
+                      <em key={i}>{t}</em>
+                    ))}
+                  </div>
+                ) : null}
+
+                <textarea
+                  className={css.rewriteTextarea}
+                  value={currentDraft.script}
+                  onChange={(e) => updateCurrentDraftScript(e.target.value)}
+                  rows={8}
+                  aria-label="口播改写稿"
+                />
+
+                <div className={css.rewriteMetaRow}>
+                  <span>
+                    {currentDraft.script.replace(/\s+/g, '').length} 字 · 约 {spokenDuration.label}
+                    {currentDraft.fromAi ? ` · AI 改写${currentDraft.model ? ` (${currentDraft.model})` : ''}` : ' · 本地骨架'}
+                  </span>
+                  <div className={css.rewriteMiniActions}>
+                    <button type="button" className={css.hotboardActionGhost} onClick={() => setStoryboardOpen(true)}>
+                      分镜 / 提词器
+                    </button>
+                    <button type="button" className={css.hotboardActionGhost} onClick={() => void handleCopyScript()}>
+                      {copiedScript ? '已复制' : '复制'}
+                    </button>
+                  </div>
+                </div>
+
+                {/* 违禁词实时检测条 */}
+                <div className={riskyHits.length > 0 ? `${css.complianceBar} ${css.complianceWarn}` : `${css.complianceBar} ${css.complianceOk}`}>
+                  {riskyHits.length > 0 ? (
+                    <>
+                      <span>检测到 {riskyHits.length} 处限流风险词：{riskyHits.slice(0, 3).map((r) => `「${r.word}」`).join(' ')}</span>
+                      <button type="button" className={css.complianceFixBtn} onClick={handleSafeReplace}>
+                        一键安全替换
+                      </button>
+                    </>
+                  ) : (
+                    <span>违禁词检测通过，可直接用于拍摄或数字人合成</span>
+                  )}
+                </div>
+              </div>
+
+              {/* 生产直通车：数字人 / 代码动画 / 对话深写 */}
+              <div className={css.hotboardProdRow}>
+                <button
+                  type="button"
+                  className={css.primary}
+                  disabled={!!scriptBusyId || !onAskAi}
+                  onClick={() => void writeScriptFromHit(activeHit, 'digital-human')}
+                >
+                  {scriptBusyId === `${activeHitKey}:digital-human` ? '发送中…' : '送数字人成片'}
+                </button>
                 <button
                   type="button"
                   className={css.ghost}
-                  disabled={downloadBusy || !hit.url}
-                  onClick={() => void startDownload(hit)}
+                  disabled={!!scriptBusyId || !onAskAi}
+                  onClick={() => void writeScriptFromHit(activeHit, 'code-anim')}
                 >
-                  下载到素材柜
+                  {scriptBusyId === `${activeHitKey}:code-anim` ? '发送中…' : '做代码动画'}
                 </button>
-              </li>
-            ))}
-          </ol>
-        )}
-      </div>
+                <button
+                  type="button"
+                  className={css.ghost}
+                  disabled={!!scriptBusyId || !onAskAi}
+                  onClick={() => void writeScriptFromHit(activeHit, 'chat')}
+                >
+                  {scriptBusyId === `${activeHitKey}:chat` ? '发送中…' : '按档案写口播'}
+                </button>
+              </div>
+
+              <div className={css.hotboardSlotRow}>
+                <span>原视频入素材库</span>
+                <div className={css.row}>
+                  <div className={css.toolTabs}>
+                    {SLOTS.map((item) => (
+                      <button
+                        key={item.id}
+                        type="button"
+                        className={slot === item.id ? `${css.toolTab} ${css.toolTabOn}` : css.toolTab}
+                        disabled={!!downloadBusyId}
+                        onClick={() => setSlot(item.id)}
+                      >
+                        {item.label}
+                      </button>
+                    ))}
+                  </div>
+                  <button
+                    type="button"
+                    className={css.ghost}
+                    disabled={!!downloadBusyId || !activeHit.url}
+                    onClick={() => void startDownload(activeHit)}
+                  >
+                    {downloadBusyId === activeHitKey ? '入库中…' : '入素材库'}
+                  </button>
+                </div>
+              </div>
+            </aside>
+          ) : null}
+        </div>
+      )}
+
+      <DigitalHumanStoryboardModal
+        open={storyboardOpen}
+        title={activeHit?.title || '行业热点口播'}
+        companyName={companyName}
+        script={currentDraft.script}
+        onClose={() => setStoryboardOpen(false)}
+      />
 
       <DigitalHumanDeskModal
         open={dialogOpen && !!selectedTask}

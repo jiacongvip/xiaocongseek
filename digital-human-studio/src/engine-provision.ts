@@ -18,7 +18,7 @@ import {
   resolveEngineVenvPython,
   whichSync,
 } from './platform.js'
-import { appendFileSync, existsSync, mkdirSync } from 'node:fs'
+import { appendFileSync, existsSync, mkdirSync, rmSync } from 'node:fs'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
@@ -260,16 +260,35 @@ export async function installEngine(root: string, logFile: string): Promise<Engi
     }
     try {
       mkdirSync(dirname(venvDir), { recursive: true })
+      // 清理残留的损坏/失效符号链接目录，避免 python -m venv 报 FileExistsError
+      if (existsSync(venvDir)) {
+        rmSync(venvDir, { recursive: true, force: true })
+      }
     } catch {
       /* ignore */
     }
-    const r = await run(sysPy, ['-m', 'venv', venvDir], {
+    let r = await run(sysPy, ['-m', 'venv', '--clear', venvDir], {
       cwd: root,
       timeoutMs: 180_000,
       logFile,
     })
+    if (!r.ok) {
+      // 部分环境或跨卷目录不支持符号链接，回退到 --copies 重试一次
+      try { rmSync(venvDir, { recursive: true, force: true }) } catch { /* ignore */ }
+      r = await run(sysPy, ['-m', 'venv', '--copies', '--clear', venvDir], {
+        cwd: root,
+        timeoutMs: 180_000,
+        logFile,
+      })
+    }
     if (!push('venv', '运行环境', r.ok, r.ok ? `虚拟环境已创建（${venvDir}）` : r.output)) {
-      return { success: false, steps, hint: '建虚拟环境失败，多半是 Python 装的方式不对（缺 venv 模块）', diagnosis: diagnoseEngine(root) }
+      const tail = r.output.split(/\r?\n/).filter(Boolean).slice(-2).join(' | ').slice(0, 180)
+      return {
+        success: false,
+        steps,
+        hint: tail ? `建虚拟环境失败：${tail}` : '建虚拟环境失败，多半是 Python 装的方式不对（缺 venv 模块）',
+        diagnosis: diagnoseEngine(root),
+      }
     }
   } else {
     push('venv', '运行环境', true, `已存在（${venvDir}），跳过`)

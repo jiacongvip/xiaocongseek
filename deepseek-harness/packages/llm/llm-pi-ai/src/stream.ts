@@ -40,8 +40,10 @@ export function mapUsage(usage: PiUsage): TokenUsage {
 // If pi-ai ever forwards the original Error (or a fetch/dispatcher hook that lets
 // us capture the cause ourselves), classify on `code`/`cause` instead of text.
 function classifyPiAiError(message: string): string {
+  // Check quota/balance exhaustion before HTTP 401/403: New API / XiaocongAPI
+  // returns 403 with `insufficient_user_quota` or `额度不足` when balance is 0.
+  if (isQuotaExceededError(message) || /\b402\b/.test(message)) return QUOTA_EXCEEDED_CODE
   if (/\b(?:401|403)\b/.test(message)) return 'AUTH'
-  if (isQuotaExceededError(message)) return QUOTA_EXCEEDED_CODE
   if (/\b429\b|rate.?limit/i.test(message)) return 'RATE_LIMIT'
   // A rejected request body (gateway or provider size cap): resending the
   // same request cannot succeed, so it is invalid, not transient.

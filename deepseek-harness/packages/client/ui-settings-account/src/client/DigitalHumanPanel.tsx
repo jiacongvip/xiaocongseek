@@ -1,5 +1,5 @@
 // @ts-nocheck — 半成品数字人 UI，打包先过类型门禁（登录链路不受影响）
-import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
+import { Fragment, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import {
   DIGITAL_HUMAN_SPACE_KEY as SPACE_KEY,
   DEFAULT_DIGITAL_HUMAN_SPACE_ID,
@@ -16,7 +16,10 @@ import { DigitalHumanCalendar } from './DigitalHumanCalendar.tsx'
 import { DigitalHumanPublishPacks } from './DigitalHumanPublishPacks.tsx'
 import { DigitalHumanPublishTaskCenter } from './DigitalHumanPublishTaskCenter.tsx'
 import { DigitalHumanVideoDownload } from './DigitalHumanVideoDownload.tsx'
-import { DigitalHumanIndustryHotboard } from './DigitalHumanIndustryHotboard.tsx'
+import { DigitalHumanIndustryHotboard, type WatchCreatorPayload } from './DigitalHumanIndustryHotboard.tsx'
+import { DigitalHumanCreatorWatchlist } from './DigitalHumanCreatorWatchlist.tsx'
+import { DigitalHumanCodeAnimStudio } from './DigitalHumanCodeAnimStudio.tsx'
+import { DigitalHumanImageStudio } from './DigitalHumanImageStudio.tsx'
 import { DigitalHumanRetroReview } from './DigitalHumanRetroReview.tsx'
 import { DigitalHumanPlatformAccounts } from './DigitalHumanPlatformAccounts.tsx'
 import { accountPlatformLabel, postPlatformAccount } from './DigitalHumanPlatformAccountsState.ts'
@@ -28,6 +31,7 @@ const KINDS = [
   { id: 'xdh-audio', label: '语音合成', icon: 'audio' },
   { id: 'xdh-export-video', label: '成品视频', icon: 'video' },
   { id: 'ximg', label: '图片生成', icon: 'image' },
+  { id: 'code-anim', label: '代码动画（341 风格）', icon: 'spark' },
   { id: 'xdh-avatar-clone', label: '形象克隆', icon: 'avatar' },
   { id: 'xdh-voice-clone', label: '声音克隆', icon: 'voice' },
 ] as const
@@ -347,7 +351,7 @@ function briefFilled(brief?: ClientBrief): boolean {
   return Object.values(normalizeBrief(brief)).some(value => value.trim() !== '')
 }
 
-type AppPage = 'home' | 'companies' | 'create' | 'works' | 'materials' | 'ip-assets' | 'calendar' | 'publish-packs' | 'video-download' | 'industry-hotboard' | 'platform-accounts' | 'work-copy' | 'retro-review'
+type AppPage = 'home' | 'companies' | 'create' | 'works' | 'materials' | 'ip-assets' | 'calendar' | 'publish-packs' | 'video-download' | 'industry-hotboard' | 'creator-watchlist' | 'platform-accounts' | 'work-copy' | 'retro-review'
 
 const COMPANY_ACTIONS = [
   { id: 'archive', label: '档案' },
@@ -1051,6 +1055,11 @@ export function DigitalHumanPanel({ sendToChat, askAi }: { sendToChat?: SendToCh
   const [materialsRoot, setMaterialsRoot] = useState('')
   const [materialBusy, setMaterialBusy] = useState('')
   const [materialQuery, setMaterialQuery] = useState('')
+  const [quickCollectUrl, setQuickCollectUrl] = useState('')
+  const [quickCollectBusy, setQuickCollectBusy] = useState(false)
+  const [quickCollectMsg, setQuickCollectMsg] = useState('')
+  const [autoPlanBusy, setAutoPlanBusy] = useState(false)
+  const [autoPlanMsg, setAutoPlanMsg] = useState('')
   const [selectedMaterial, setSelectedMaterial] = useState<StudioMaterial | null>(null)
   const [dropSlot, setDropSlot] = useState<MaterialSlotId | ''>('')
   const [materialSlot, setMaterialSlot] = useState<MaterialSlotId | 'all'>('all')
@@ -2915,51 +2924,55 @@ export function DigitalHumanPanel({ sendToChat, askAi }: { sendToChat?: SendToCh
     return (
     <nav className={css.companyDeskTabs} aria-label="公司内容菜单">
       {COMPANY_DESK_TABS.map(item => (
-        <button
-          key={item.id}
-          type="button"
-          className={item.id === current ? `${css.companyListAction} ${css.companyListActionOn}` : css.companyListAction}
-          disabled={spaceBusy}
-          aria-current={item.id === current ? 'page' : undefined}
-          onClick={event => {
-            event.stopPropagation()
-            if (item.id === 'archive') void openCompanyArchive(id)
-            else if (item.id === 'materials') void openCompanyMaterials(id)
-            else if (item.id === 'ip-assets') void openCompanyAssets(id)
-            else if (item.id === 'create') void openCompanyCreate(id, 'xdh-avatar-video')
-            else if (item.id === 'works') void openCompanyWorks(id)
-            else if (item.id === 'calendar') {
-              void selectCompany(id).then(() => {
-                setAppPage('calendar')
-                setWorkspace('create')
-                setCompanyOpen(false)
-              }).catch(() => {})
-            }
-            else if (item.id === 'platform-accounts') {
-              void selectCompany(id).then(() => {
-                setAppPage('platform-accounts')
-                setWorkspace('create')
-                setCompanyOpen(false)
-              }).catch(() => {})
-            }
-            else if (item.id === 'retro-review') {
-              void selectCompany(id).then(() => {
-                setAppPage('retro-review')
-                setWorkspace('create')
-                setCompanyOpen(false)
-              }).catch(() => {})
-            } else {
-              void selectCompany(id).then(() => {
-                setPackHistoryId('')
-                setAppPage('publish-packs')
-                setWorkspace('create')
-                setCompanyOpen(false)
-              }).catch(() => {})
-            }
-          }}
-        >
-          {item.label}
-        </button>
+        <Fragment key={item.id}>
+          {(item.id === 'materials' || item.id === 'create' || item.id === 'calendar') ? (
+            <span className={css.companyDeskTabSep} aria-hidden="true" />
+          ) : null}
+          <button
+            type="button"
+            className={item.id === current ? `${css.companyListAction} ${css.companyListActionOn}` : css.companyListAction}
+            disabled={spaceBusy}
+            aria-current={item.id === current ? 'page' : undefined}
+            onClick={event => {
+              event.stopPropagation()
+              if (item.id === 'archive') void openCompanyArchive(id)
+              else if (item.id === 'materials') void openCompanyMaterials(id)
+              else if (item.id === 'ip-assets') void openCompanyAssets(id)
+              else if (item.id === 'create') void openCompanyCreate(id, 'xdh-avatar-video')
+              else if (item.id === 'works') void openCompanyWorks(id)
+              else if (item.id === 'calendar') {
+                void selectCompany(id).then(() => {
+                  setAppPage('calendar')
+                  setWorkspace('create')
+                  setCompanyOpen(false)
+                }).catch(() => {})
+              }
+              else if (item.id === 'platform-accounts') {
+                void selectCompany(id).then(() => {
+                  setAppPage('platform-accounts')
+                  setWorkspace('create')
+                  setCompanyOpen(false)
+                }).catch(() => {})
+              }
+              else if (item.id === 'retro-review') {
+                void selectCompany(id).then(() => {
+                  setAppPage('retro-review')
+                  setWorkspace('create')
+                  setCompanyOpen(false)
+                }).catch(() => {})
+              } else {
+                void selectCompany(id).then(() => {
+                  setPackHistoryId('')
+                  setAppPage('publish-packs')
+                  setWorkspace('create')
+                  setCompanyOpen(false)
+                }).catch(() => {})
+              }
+            }}
+          >
+            {item.label}
+          </button>
+        </Fragment>
       ))}
     </nav>
     )
@@ -3128,6 +3141,14 @@ export function DigitalHumanPanel({ sendToChat, askAi }: { sendToChat?: SendToCh
           >
             <Glyph name="star" size={20} />
             热榜
+          </button>
+          <button
+            type="button"
+            className={isSideNavOn(appPage, 'creator-watchlist') ? `${css.sideNavItem} ${css.sideNavItemOn}` : css.sideNavItem}
+            onClick={() => { setAppPage('creator-watchlist'); setCompanyOpen(false); setSpaceMenu('closed'); setWorkspace('create') }}
+          >
+            <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="M2 12s3.5-6 10-6 10 6 10 6-3.5 6-10 6-10-6-10-6Z" /><circle cx="12" cy="12" r="3" /></svg>
+            盯盘
           </button>
         </nav>
         <div className={css.appMain}>
@@ -3309,6 +3330,15 @@ export function DigitalHumanPanel({ sendToChat, askAi }: { sendToChat?: SendToCh
                       <div className={css.homeEmpty}>
                         <span className={css.homeEmptyIcon} data-tone="purple" aria-hidden><Glyph name="video" size={17} /></span>
                         <b>{firstVideoEmptyMessage(spaceStats.some(row => !row.filled))}</b>
+                        {missingCompanies[0] ? (
+                          <button type="button" className={css.homeEmptyAction} onClick={() => void openCompanyArchive(missingCompanies[0].space.id)}>
+                            去补公司档案
+                          </button>
+                        ) : currentSpace ? (
+                          <button type="button" className={css.homeEmptyAction} onClick={() => void openCompanyCreate(currentSpace.id, 'xdh-avatar-video')}>
+                            做第一条视频
+                          </button>
+                        ) : null}
                       </div>
                     ) : (
                       <div className={css.missingList}>
@@ -3331,7 +3361,17 @@ export function DigitalHumanPanel({ sendToChat, askAi }: { sendToChat?: SendToCh
                     <div className={css.homeEmpty}>
                       <span className={css.homeEmptyIcon} data-tone="purple" aria-hidden><Glyph name="video" size={17} /></span>
                       <b>还没有成片</b>
-                      <small>从上面选一家公司做第一条</small>
+                      <small>选一家公司，开始制作你的第一条口播或代码动画视频</small>
+                      <button
+                        type="button"
+                        className={css.homeEmptyAction}
+                        onClick={() => {
+                          if (currentSpace) void openCompanyCreate(currentSpace.id, 'xdh-avatar-video')
+                          else { setAppPage('companies'); setCompanyOpen(false) }
+                        }}
+                      >
+                        做第一条视频
+                      </button>
                     </div>
                   ) : (
                     <div className={`${css.recentList} ${css.homeRecentList}`}>
@@ -3633,7 +3673,42 @@ export function DigitalHumanPanel({ sendToChat, askAi }: { sendToChat?: SendToCh
                   </details>
                   <div className={css.spaceBriefActions}>
                     <button type="submit" className={css.deskPrimary} disabled={spaceBusy}>{spaceBusy ? '保存中' : '保存档案'}</button>
+                    <button
+                      type="button"
+                      className={css.deskGhost}
+                      disabled={spaceBusy || autoPlanBusy || !spaceId}
+                      onClick={async () => {
+                        if (!spaceId || autoPlanBusy) return
+                        setAutoPlanBusy(true)
+                        setAutoPlanMsg('')
+                        try {
+                          const res = await fetch('/digital-human-studio/spaces', {
+                            method: 'POST',
+                            headers: { 'content-type': 'application/json' },
+                            credentials: 'same-origin',
+                            body: JSON.stringify({ action: 'auto-plan', id: spaceId }),
+                          })
+                          const data = await res.json().catch(() => ({}))
+                          if (!res.ok || data?.success === false) throw new Error(data?.error || '生成周更排期失败')
+                          const count = Array.isArray(data?.createdPlans) ? data.createdPlans.length : 3
+                          setAutoPlanMsg(`已同步热榜词「${data?.keywords || ''}」并写入 ${count} 条本周排期到发布日历。`)
+                        } catch (err) {
+                          setAutoPlanMsg(err instanceof Error ? err.message : '生成周更排期失败')
+                        } finally {
+                          setAutoPlanBusy(false)
+                        }
+                      }}
+                    >
+                      {autoPlanBusy ? '排期生成中…' : '一键生成周更排期'}
+                    </button>
                   </div>
+                  {autoPlanMsg ? (
+                    <div style={{ marginTop: 8, display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: 8, fontSize: 12, color: 'var(--ink2)' }}>
+                      <span>{autoPlanMsg}</span>
+                      <button type="button" className={css.deskGhost} onClick={() => setAppPage('calendar')}>去发布日历</button>
+                      <button type="button" className={css.deskGhost} onClick={() => setAppPage('industry-hotboard')}>去热榜选题</button>
+                    </div>
+                  ) : null}
                 </form>
                 </div>
                 <aside className={css.archiveRail} aria-label="档案助手">
@@ -3823,7 +3898,7 @@ export function DigitalHumanPanel({ sendToChat, askAi }: { sendToChat?: SendToCh
             <div className={css.desk}>
               <div className={css.deskInner}>
                 {renderCompanyDeskHead(spaceId, activeCompanyAction, {
-                  subtitle: '按本机 MediaCrawler 落盘数据复盘这家公司的发布表现，不调第三方 API。',
+                  subtitle: '汇总这家公司已同步的作品与评论数据，复盘内容表现并提炼可执行规则。',
                   extra: resolvePublishCompany(spaces, spaceId).status === 'ready'
                     ? <button type="button" className={css.deskGhost} onClick={() => { setAppPage('publish-packs'); setCompanyOpen(false) }}>去发布</button>
                     : null,
@@ -3837,7 +3912,7 @@ export function DigitalHumanPanel({ sendToChat, askAi }: { sendToChat?: SendToCh
                     return (
                       <section className={css.dashPanel} aria-label="选择复盘公司">
                         <h2>请先选择公司</h2>
-                        <p className={css.spaceBriefHint}>复盘按当前公司读取本机 MediaCrawler 抓到的作品与评论。</p>
+                        <p className={css.spaceBriefHint}>按当前公司已同步的作品与评论数据生成复盘报告。</p>
                         <div className={css.companyGrid}>
                           {publishCompany.spaces.map(row => (
                             <div key={row.id} className={css.companyCard}>
@@ -3862,6 +3937,59 @@ export function DigitalHumanPanel({ sendToChat, askAi }: { sendToChat?: SendToCh
                       spaceId={space.id}
                       companyName={space.name}
                       onPickCompany={() => { setAppPage('companies'); setCompanyOpen(false) }}
+                    />
+                  )
+                })()}
+              </div>
+            </div>
+          ) : appPage === 'creator-watchlist' ? (
+            <div className={css.desk}>
+              <div className={css.deskInner}>
+                {renderCompanyDeskHead(spaceId, '', {
+                  subtitle: '盯住同行业对标博主，追踪飙升爆款并一键拆解仿写。',
+                  extra: resolvePublishCompany(spaces, spaceId).status === 'ready'
+                    ? <button type="button" className={css.deskGhost} onClick={() => setAppPage('industry-hotboard')}>去看热榜</button>
+                    : null,
+                })}
+                {(() => {
+                  const publishCompany = resolvePublishCompany(spaces, spaceId)
+                  if (publishCompany.status === 'empty') {
+                    return <div className={css.emptyDesk}>还没有公司。请先新建公司，再添加对标博主盯盘。</div>
+                  }
+                  if (publishCompany.status === 'pick') {
+                    return (
+                      <section className={css.dashPanel} aria-label="选择盯盘公司">
+                        <h2>请先选择公司</h2>
+                        <p className={css.spaceBriefHint}>每家公司的对标博主库相互独立，互不串号。</p>
+                        <div className={css.companyGrid}>
+                          {publishCompany.spaces.map(row => (
+                            <div key={row.id} className={css.companyCard}>
+                              <button
+                                type="button"
+                                className={css.companyCardTitle}
+                                disabled={spaceBusy}
+                                onClick={() => { void selectCompany(row.id).catch(() => {}) }}
+                              >
+                                <b>{row.name}</b>
+                                <small>查看这家公司的对标博主盯盘库。</small>
+                              </button>
+                            </div>
+                          ))}
+                        </div>
+                      </section>
+                    )
+                  }
+                  const space = publishCompany.space
+                  return (
+                    <DigitalHumanCreatorWatchlist
+                      key={`creator-watchlist:${space.id}`}
+                      spaceId={space.id}
+                      companyName={space.name}
+                      spaces={spaces.map(item => ({ id: item.id, name: item.name }))}
+                      onSelectSpace={(id) => { void selectCompany(id).catch(() => {}) }}
+                      onOpenMaterials={() => { void openCompanyMaterials(space.id) }}
+                      onOpenHotboard={() => setAppPage('industry-hotboard')}
+                      onAskAi={askAi ? (prompt) => askAi(prompt, { spaceId: space.id }) : undefined}
                     />
                   )
                 })()}
@@ -3910,8 +4038,23 @@ export function DigitalHumanPanel({ sendToChat, askAi }: { sendToChat?: SendToCh
                       key={`industry-hotboard:${space.id}`}
                       spaceId={space.id}
                       companyName={space.name}
+                      spaces={spaces.map(item => ({ id: item.id, name: item.name }))}
+                      onSelectSpace={(id) => { void selectCompany(id).catch(() => {}) }}
                       onOpenMaterials={() => { void openCompanyMaterials(space.id) }}
                       onPickCompany={() => { setAppPage('companies'); setCompanyOpen(false) }}
+                      onAskAi={askAi ? (prompt) => askAi(prompt, { spaceId: space.id }) : undefined}
+                      onWatchCreator={async (creator: WatchCreatorPayload) => {
+                        const res = await fetch('/digital-human-studio/creator-watchlist', {
+                          method: 'POST',
+                          headers: { 'content-type': 'application/json' },
+                          credentials: 'same-origin',
+                          body: JSON.stringify({ space: space.id, action: 'add', ...creator }),
+                        })
+                        const data = await res.json().catch(() => ({}))
+                        if (!res.ok || data?.success === false) {
+                          throw new Error(data?.error || '加入盯盘库失败')
+                        }
+                      }}
                     />
                   )
                 })()}
@@ -4016,6 +4159,71 @@ export function DigitalHumanPanel({ sendToChat, askAi }: { sendToChat?: SendToCh
                       {materialBusy ? '上传中…' : '上传素材'}
                     </button>
                   </div>
+                </div>
+                <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: 8, padding: '8px 12px', marginBottom: 10, border: '1px solid var(--line)', borderRadius: 10, background: 'var(--surface)' }}>
+                  <input
+                    style={{ flex: '1 1 260px', height: 30, padding: '0 10px', border: '1px solid var(--line-strong)', borderRadius: 8, background: 'var(--input-bg)', color: 'var(--ink)', fontSize: 12.5, outline: 0 }}
+                    value={quickCollectUrl}
+                    disabled={quickCollectBusy}
+                    placeholder="粘贴抖音 / 小红书视频链接，直接采入当前分类素材柜…"
+                    aria-label="快捷链接采集"
+                    onChange={event => setQuickCollectUrl(event.target.value)}
+                    onKeyDown={event => {
+                      if (event.key === 'Enter' && quickCollectUrl.trim() && !quickCollectBusy) {
+                        event.preventDefault()
+                        const targetSlot = materialSlot === 'all' ? 'product' : materialSlot
+                        setQuickCollectBusy(true)
+                        setQuickCollectMsg('')
+                        void fetch('/digital-human-studio/platform-media', {
+                          method: 'POST',
+                          headers: { 'content-type': 'application/json' },
+                          credentials: 'same-origin',
+                          body: JSON.stringify({ space: spaceId, action: 'download', source: quickCollectUrl.trim(), slot: targetSlot }),
+                        })
+                          .then(r => r.json().catch(() => ({})).then(v => ({ ok: r.ok, v })))
+                          .then(({ ok, v }) => {
+                            if (!ok || v?.success === false) throw new Error(v?.error || v?.task?.error || '采入素材柜失败')
+                            setQuickCollectUrl('')
+                            setQuickCollectMsg('已提交视频采集任务，稍后点“刷新”即可在素材柜查看。')
+                            void loadMaterials(spaceId)
+                          })
+                          .catch(err => setQuickCollectMsg(err instanceof Error ? err.message : '采入素材柜失败'))
+                          .finally(() => setQuickCollectBusy(false))
+                      }
+                    }}
+                  />
+                  <button
+                    type="button"
+                    className={css.deskPrimary}
+                    disabled={quickCollectBusy || !quickCollectUrl.trim()}
+                    onClick={async () => {
+                      const url = quickCollectUrl.trim()
+                      if (!url || quickCollectBusy) return
+                      const targetSlot = materialSlot === 'all' ? 'product' : materialSlot
+                      setQuickCollectBusy(true)
+                      setQuickCollectMsg('')
+                      try {
+                        const res = await fetch('/digital-human-studio/platform-media', {
+                          method: 'POST',
+                          headers: { 'content-type': 'application/json' },
+                          credentials: 'same-origin',
+                          body: JSON.stringify({ space: spaceId, action: 'download', source: url, slot: targetSlot }),
+                        })
+                        const v = await res.json().catch(() => ({}))
+                        if (!res.ok || v?.success === false) throw new Error(v?.error || v?.task?.error || '采入素材柜失败')
+                        setQuickCollectUrl('')
+                        setQuickCollectMsg('已提交视频采集任务，稍后点“刷新”即可在素材柜查看。')
+                        void loadMaterials(spaceId)
+                      } catch (err) {
+                        setQuickCollectMsg(err instanceof Error ? err.message : '采入素材柜失败')
+                      } finally {
+                        setQuickCollectBusy(false)
+                      }
+                    }}
+                  >
+                    {quickCollectBusy ? '采集中…' : '链接直接入库'}
+                  </button>
+                  {quickCollectMsg ? <span style={{ width: '100%', fontSize: 12, color: 'var(--ink2)' }}>{quickCollectMsg}</span> : null}
                 </div>
                 {materialsRoot ? (
                   <p className={css.matHint}>
@@ -4617,6 +4825,38 @@ export function DigitalHumanPanel({ sendToChat, askAi }: { sendToChat?: SendToCh
             ))}
           </nav>
 
+          {kind === 'code-anim' ? (
+            <DigitalHumanCodeAnimStudio
+              spaceId={spaceId}
+              companyName={currentSpace?.name || '默认'}
+              onAskAi={askAi ? (prompt) => askAi(prompt, { spaceId }) : undefined}
+            />
+          ) : isImage ? (
+            <>
+              <header className={css.hero}>
+                <h1>{hero.title}</h1>
+                <p>{hero.subtitle}</p>
+              </header>
+              <DigitalHumanImageStudio
+                companyName={currentSpace?.name || '默认'}
+                text={text}
+                onChangeText={setText}
+                ratio={ratio}
+                onChangeRatio={setRatio}
+                modelCode={modelCode}
+                modelLabel={imageModelLabel(modelCode)}
+                hasImageModels={imageModels.length > 0}
+                imageModelsNote={imageModelsNote}
+                busy={busy}
+                error={error}
+                onPickModel={() => setPicker('model')}
+                onDirectSubmit={() => void submit()}
+                onReset={resetForm}
+                onAskAi={askAi ? (prompt) => askAi(prompt, { spaceId }) : undefined}
+              />
+            </>
+          ) : (
+          <>
           <header className={css.hero}>
             <h1>{hero.title}</h1>
             <p>{hero.subtitle}</p>
@@ -4805,7 +5045,10 @@ export function DigitalHumanPanel({ sendToChat, askAi }: { sendToChat?: SendToCh
               </div>
             </div>
           </section>
-          </>)}
+          </>
+          )}
+          </>)
+          }
         </div>
       </div>
       </div>
@@ -5310,8 +5553,8 @@ export function DigitalHumanPanelIcon({ size, active }: { size: number; active: 
         justifyContent: 'center',
         fontSize: Math.max(10, Math.round(size * 0.5)),
         fontWeight: 600,
-        background: active ? 'linear-gradient(135deg, #8b6cff, #5b3df0)' : 'transparent',
-        color: active ? '#fff' : 'inherit',
+        background: active ? 'var(--dsw-alias-button-primary-fill, #1b1b1d)' : 'transparent',
+        color: active ? 'var(--dsw-alias-label-primary-foreground, #ffffff)' : 'inherit',
       }}
     >
       数

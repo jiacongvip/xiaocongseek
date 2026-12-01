@@ -762,29 +762,29 @@ export function WorkCopyStudio({
               </header>
               <div className="md-preview-host" style={{ display: 'flex', justifyContent: 'center', alignItems: 'flex-start', padding: '10px 4px 6px', width: '100%', maxWidth: '100%', minWidth: 0, overflow: 'hidden' }}>
                 {current?.key === 'xiaohongshu' ? (
-                  <div style={{ width: '100%', maxWidth: 300, minWidth: 0, background: '#fff', borderRadius: 12, overflow: 'hidden', boxShadow: '0 8px 24px rgba(0,0,0,.10)' }}>
+                  <div style={{ width: '100%', maxWidth: 300, minWidth: 0, background: 'var(--dsw-alias-bg-layer-2, var(--card, #fff))', color: 'var(--dsw-alias-label-primary, var(--ink, #17181a))', border: '1px solid var(--dsw-alias-border-l2, var(--line, #e6e7ea))', borderRadius: 12, overflow: 'hidden', boxShadow: '0 8px 24px rgba(0,0,0,.10)' }}>
                     <div style={{ width: '100%', aspectRatio: '3 / 4', background: '#000' }}>{media}</div>
                     <div style={{ padding: '10px 12px 12px' }}>
-                      <div style={{ fontSize: 14, fontWeight: 600, lineHeight: 1.45, color: '#222' }}>{viewTitle}</div>
-                      <div style={{ fontSize: 12, lineHeight: 1.6, color: '#444', marginTop: 6, maxHeight: 88, overflow: 'hidden', whiteSpace: 'pre-wrap' }}>{body.slice(0, 160)}</div>
-                      <div style={{ fontSize: 12, color: '#3b6ea5', marginTop: 6 }}>{tags.map(tag => `#${tag}`).join(' ')}</div>
-                      <div style={{ display: 'flex', gap: 16, marginTop: 10, fontSize: 12, color: '#666' }}>
+                      <div style={{ fontSize: 14, fontWeight: 600, lineHeight: 1.45, color: 'var(--dsw-alias-label-primary, #17181a)' }}>{viewTitle}</div>
+                      <div style={{ fontSize: 12, lineHeight: 1.6, color: 'var(--dsw-alias-label-secondary, #606269)', marginTop: 6, maxHeight: 88, overflow: 'hidden', whiteSpace: 'pre-wrap' }}>{body.slice(0, 160)}</div>
+                      <div style={{ fontSize: 12, color: 'var(--dsw-alias-state-info-primary, #3b6ea5)', marginTop: 6 }}>{tags.map(tag => `#${tag}`).join(' ')}</div>
+                      <div style={{ display: 'flex', gap: 16, marginTop: 10, fontSize: 12, color: 'var(--dsw-alias-label-tertiary, #8c8f99)' }}>
                         <span>♡ 赞</span><span>☆ 收藏</span><span>💬 评论</span>
                       </div>
                     </div>
                   </div>
                 ) : current?.key === 'shipinhao' ? (
-                  <div style={{ width: '100%', maxWidth: 280, minWidth: 0, background: '#fff', borderRadius: 10, overflow: 'hidden', boxShadow: '0 8px 24px rgba(0,0,0,.10)' }}>
-                    <div style={{ display: 'flex', alignItems: 'center', gap: 8, padding: '8px 10px', borderBottom: '1px solid #eee', fontSize: 13, color: '#333' }}>
+                  <div style={{ width: '100%', maxWidth: 280, minWidth: 0, background: 'var(--dsw-alias-bg-layer-2, var(--card, #fff))', color: 'var(--dsw-alias-label-primary, var(--ink, #17181a))', border: '1px solid var(--dsw-alias-border-l2, var(--line, #e6e7ea))', borderRadius: 10, overflow: 'hidden', boxShadow: '0 8px 24px rgba(0,0,0,.10)' }}>
+                    <div style={{ display: 'flex', alignItems: 'center', gap: 8, padding: '8px 10px', borderBottom: '1px solid var(--dsw-alias-border-l2, #ececee)', fontSize: 13, color: 'var(--dsw-alias-label-primary, #17181a)' }}>
                       <span style={{ fontSize: 15 }}>‹</span><span style={{ fontWeight: 600 }}>视频号</span><span style={{ flex: 1 }} /><span>···</span><span>⊙</span>
                     </div>
                     <div style={{ width: '100%', aspectRatio: '9 / 16', background: '#000' }}>{media}</div>
                     <div style={{ padding: '10px 12px 12px' }}>
-                      <div style={{ fontSize: 12, color: '#888' }}>门店账号</div>
-                      <div style={{ fontSize: 13, fontWeight: 600, marginTop: 4, lineHeight: 1.45 }}>{viewTitle}</div>
-                      <div style={{ fontSize: 12, lineHeight: 1.6, color: '#555', marginTop: 4, maxHeight: 72, overflow: 'hidden', whiteSpace: 'pre-wrap' }}>{body.slice(0, 120)}</div>
-                      <div style={{ fontSize: 12, color: '#8a6d3b', marginTop: 6 }}>{tags.map(tag => `#${tag}`).join(' ')}</div>
-                      <div style={{ display: 'flex', gap: 18, marginTop: 10, fontSize: 12, color: '#777' }}>
+                      <div style={{ fontSize: 12, color: 'var(--dsw-alias-label-tertiary, #8c8f99)' }}>门店账号</div>
+                      <div style={{ fontSize: 13, fontWeight: 600, marginTop: 4, lineHeight: 1.45, color: 'var(--dsw-alias-label-primary, #17181a)' }}>{viewTitle}</div>
+                      <div style={{ fontSize: 12, lineHeight: 1.6, color: 'var(--dsw-alias-label-secondary, #606269)', marginTop: 4, maxHeight: 72, overflow: 'hidden', whiteSpace: 'pre-wrap' }}>{body.slice(0, 120)}</div>
+                      <div style={{ fontSize: 12, color: 'var(--dsw-alias-state-warn-label, #b08243)', marginTop: 6 }}>{tags.map(tag => `#${tag}`).join(' ')}</div>
+                      <div style={{ display: 'flex', gap: 18, marginTop: 10, fontSize: 12, color: 'var(--dsw-alias-label-tertiary, #8c8f99)' }}>
                         <span>♡ 赞</span><span>💬 评论</span><span>↗ 分享</span><span>☆ 收藏</span>
                       </div>
                     </div>
@@ -810,7 +810,7 @@ export function WorkCopyStudio({
       </div>
       {frameOpen ? createPortal(
         <div style={{ position: 'fixed', inset: 0, background: 'rgba(0,0,0,.45)', display: 'flex', alignItems: 'center', justifyContent: 'center', zIndex: 4000 }}>
-          <div style={{ width: 420, maxWidth: 'calc(100vw - 32px)', background: '#fff', borderRadius: 14, padding: '18px 18px 16px', boxShadow: '0 18px 60px rgba(0,0,0,.25)' }}>
+          <div style={{ width: 420, maxWidth: 'calc(100vw - 32px)', background: 'var(--dsw-alias-bg-layer-2, var(--card, #fff))', color: 'var(--dsw-alias-label-primary, var(--ink, #17181a))', border: '1px solid var(--dsw-alias-border-l2, var(--line, #e6e7ea))', borderRadius: 14, padding: '18px 18px 16px', boxShadow: '0 18px 60px rgba(0,0,0,.28)' }}>
             <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
               <b style={{ fontSize: 15 }}>取一帧当封面</b>
               <span className="md-grow" />
@@ -822,13 +822,13 @@ export function WorkCopyStudio({
               {frameUrl ? (
                 <img src={frameUrl} alt="视频帧预览" style={{ width: 216, aspectRatio: '9 / 16', objectFit: 'cover', borderRadius: 10, background: '#111' }} />
               ) : (
-                <div style={{ width: 216, aspectRatio: '9 / 16', borderRadius: 10, background: '#eee', display: 'flex', alignItems: 'center', justifyContent: 'center', fontSize: 12, color: '#888' }}>{frameBusy ? '抽帧中…' : '没有画面'}</div>
+                <div style={{ width: 216, aspectRatio: '9 / 16', borderRadius: 10, background: 'var(--dsw-alias-bg-module-platform, #f4f4f5)', display: 'flex', alignItems: 'center', justifyContent: 'center', fontSize: 12, color: 'var(--dsw-alias-label-tertiary, #8c8f99)' }}>{frameBusy ? '抽帧中…' : '没有画面'}</div>
               )}
             </div>
-            <label style={{ display: 'block', fontSize: 12, color: '#555', marginBottom: 4 }}>拖动选时间点 · {fmtSec(frameAt)}{frameDur ? ` / ${fmtSec(frameDur)}` : ''}</label>
-            <input type="range" min={0} max={frameDur || 1} step={0.1} value={frameAt} disabled={frameBusy || !frameDur} onChange={event => moveFrameAt(Number(event.target.value))} style={{ width: '100%', accentColor: '#1f1f22' }} aria-label="选择取帧时间点" />
+            <label style={{ display: 'block', fontSize: 12, color: 'var(--dsw-alias-label-secondary, #606269)', marginBottom: 4 }}>拖动选时间点 · {fmtSec(frameAt)}{frameDur ? ` / ${fmtSec(frameDur)}` : ''}</label>
+            <input type="range" min={0} max={frameDur || 1} step={0.1} value={frameAt} disabled={frameBusy || !frameDur} onChange={event => moveFrameAt(Number(event.target.value))} style={{ width: '100%', accentColor: 'var(--dsw-alias-button-primary-fill, #1f1f22)' }} aria-label="选择取帧时间点" />
             <p style={{ fontSize: 12, opacity: 0.7, margin: '8px 0 0' }}>换完这张底图，封面上的大字（{copy?.coverText || '暂无'}）还会照常叠在上面。</p>
-            {frameMsg ? <p style={{ fontSize: 12, color: '#b3362b', margin: '8px 0 0' }}>{frameMsg}</p> : null}
+            {frameMsg ? <p style={{ fontSize: 12, color: 'var(--dsw-alias-state-error-primary, #b3362b)', margin: '8px 0 0' }}>{frameMsg}</p> : null}
             <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 8, marginTop: 14 }}>
               <button type="button" className="md-pill" onClick={() => setFrameOpen(false)} disabled={frameBusy}>取消</button>
               <button type="button" className="md-pill is-primary" onClick={() => void applyFrame()} disabled={frameBusy || !frameUrl}>用这一帧当封面</button>
@@ -839,7 +839,7 @@ export function WorkCopyStudio({
       ) : null}
       {coverModalOpen ? createPortal(
         <div style={{ position: 'fixed', inset: 0, background: 'rgba(0,0,0,.45)', display: 'flex', alignItems: 'center', justifyContent: 'center', zIndex: 4001 }}>
-          <div style={{ width: 480, maxWidth: 'calc(100vw - 32px)', background: '#fff', borderRadius: 14, padding: '18px 18px 16px', boxShadow: '0 18px 60px rgba(0,0,0,.25)' }}>
+          <div style={{ width: 480, maxWidth: 'calc(100vw - 32px)', background: 'var(--dsw-alias-bg-layer-2, var(--card, #fff))', color: 'var(--dsw-alias-label-primary, var(--ink, #17181a))', border: '1px solid var(--dsw-alias-border-l2, var(--line, #e6e7ea))', borderRadius: 14, padding: '18px 18px 16px', boxShadow: '0 18px 60px rgba(0,0,0,.28)' }}>
             <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
               <b style={{ fontSize: 15 }}>重画封面</b>
               <span className="md-grow" />
@@ -847,16 +847,16 @@ export function WorkCopyStudio({
                 <StudioIcon name="close" size={15} />
               </button>
             </div>
-            <label style={{ display: 'block', fontSize: 12, color: '#555', margin: '12px 0 4px' }}>封面提示词（「让 AI 画」会带着视频真实帧一起去画，人物不再虚构；提示词放进新对话输入框，你自己点发送）</label>
+            <label style={{ display: 'block', fontSize: 12, color: 'var(--dsw-alias-label-secondary, #606269)', margin: '12px 0 4px' }}>封面提示词（「让 AI 画」会带着视频真实帧一起去画，人物不再虚构；提示词放进新对话输入框，你自己点发送）</label>
             <textarea
               rows={5}
               value={coverPromptText}
               disabled={coverModalBusy}
               onChange={event => setCoverPromptText(event.target.value)}
               placeholder="例如：实拍门店收银台前，店员和顾客同框，画面干净明亮，下方留出放大字的空间，画面里不要出现任何文字"
-              style={{ width: '100%', boxSizing: 'border-box', resize: 'vertical', borderRadius: 8, border: '1px solid #ddd', padding: '8px 10px', fontSize: 13, lineHeight: 1.6, fontFamily: 'inherit' }}
+              style={{ width: '100%', boxSizing: 'border-box', resize: 'vertical', borderRadius: 8, border: '1px solid var(--dsw-alias-border-l4, #ddd)', background: 'var(--dsw-specific-input-major, var(--input-bg, #fff))', color: 'var(--dsw-alias-label-primary, var(--ink, #17181a))', padding: '8px 10px', fontSize: 13, lineHeight: 1.6, fontFamily: 'inherit' }}
             />
-            {coverModalMsg ? <p style={{ fontSize: 12, color: '#b3362b', margin: '8px 0 0' }}>{coverModalMsg}</p> : null}
+            {coverModalMsg ? <p style={{ fontSize: 12, color: 'var(--dsw-alias-state-error-primary, #b3362b)', margin: '8px 0 0' }}>{coverModalMsg}</p> : null}
             <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 8, marginTop: 12 }}>
               <button type="button" className="md-pill" onClick={openCoverModal === undefined ? undefined : () => setCoverModalOpen(false)} disabled={coverModalBusy}>取消</button>
               <button type="button" className="md-pill is-primary" onClick={() => void textDrawCover()} disabled={coverModalBusy || !copy?.coverUrl || !onTextCover} title={copy?.coverUrl ? '实拍底图 + 封面大字，本地合成，秒出' : '先取帧或画一张底图'}>

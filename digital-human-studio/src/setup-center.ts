@@ -389,6 +389,163 @@ export function setupFootprint(opts?: { engineRoot?: string }): { xiaocongcut: n
 
 
 // ─────────────────────────────────────────────────────────────
+// 统一安装进度追踪（供前端 /digital-human-studio/setup/progress 实时轮询）
+// ─────────────────────────────────────────────────────────────
+export type SetupInstallProgress = {
+  key: SetupKey
+  running: boolean
+  /** 0–100；未知时为 null（前端显示不定态脉冲条） */
+  percent: number | null
+  kind: 'download' | 'install' | 'verify' | 'done' | 'error'
+  stage: string
+  detail: string
+  startedAt: number
+  updatedAt: number
+}
+
+const setupProgressMap = new Map<SetupKey, SetupInstallProgress>()
+
+export function updateSetupProgress(
+  key: SetupKey,
+  patch: Partial<Omit<SetupInstallProgress, 'key' | 'startedAt' | 'updatedAt'>> & { reset?: boolean },
+): SetupInstallProgress {
+  const now = Date.now()
+  const prev = patch.reset ? undefined : setupProgressMap.get(key)
+  const next: SetupInstallProgress = {
+    key,
+    running: patch.running ?? prev?.running ?? true,
+    percent: patch.percent !== undefined ? patch.percent : (prev?.percent ?? null),
+    kind: patch.kind ?? prev?.kind ?? 'install',
+    stage: patch.stage ?? prev?.stage ?? '正在准备安装…',
+    detail: patch.detail ?? prev?.detail ?? '',
+    startedAt: prev?.startedAt || now,
+    updatedAt: now,
+  }
+  setupProgressMap.set(key, next)
+  return next
+}
+
+export function getSetupProgressMap(): Record<string, SetupInstallProgress> {
+  const out: Record<string, SetupInstallProgress> = {}
+  const now = Date.now()
+  for (const [key, item] of setupProgressMap.entries()) {
+    // 保留已完成/失败状态 30 秒，方便前端读到最终 100% 反馈
+    if (!item.running && now - item.updatedAt > 30_000) continue
+    out[key] = item
+  }
+  return out
+}
+
+/** 从子进程单行输出里提取下载/安装百分比与人类可读阶段描述。 */
+export function parseInstallOutputLine(
+  key: SetupKey,
+  rawLine: string,
+  prev?: SetupInstallProgress,
+): Partial<SetupInstallProgress> | null {
+  const line = String(rawLine || '').replace(/\x1b\[[0-9;]*[a-zA-Z]/g, '').trim()
+  if (!line) return null
+
+  const pctMatch = line.match(/(\d{1,3}(?:\.\d+)?)\s*%/)
+  const rawPct = pctMatch ? Math.max(0, Math.min(100, Math.round(Number(pctMatch[1])))) : null
+
+  // 发布运行时（ensure_runtime.py 带 [publish-studio-runtime][stage] 前缀）
+  if (key === 'publish') {
+    const tag = line.match(/\[publish-studio-runtime\]\[([^\]]+)\]\s*(.*)$/)
+    const stageTag = tag?.[1] || ''
+    const body = (tag?.[2] || line).trim()
+    if (stageTag === 'venv') {
+      return { kind: 'install', stage: '正在创建隔离 Python 环境…', detail: body.slice(0, 120), percent: Math.max(prev?.percent ?? 0, 8) }
+    }
+    if (stageTag === 'pip') {
+      const isDl = /downloading|collecting/i.test(body)
+      const isInst = /installing collected|successfully installed/i.test(body)
+      const pct = isInst ? 32 : isDl ? Math.min(28, Math.max(prev?.percent ?? 14, 18)) : Math.max(prev?.percent ?? 12, 14)
+      return {
+        kind: isDl ? 'download' : 'install',
+        stage: isDl ? '正在下载 Playwright 依赖…' : '正在安装 Playwright 依赖…',
+        detail: body.slice(0, 120),
+        percent: pct,
+      }
+    }
+    if (stageTag === 'chromium') {
+      // Chromium 下载约占整体 35% ~ 92%
+      const mapped = rawPct !== null ? Math.min(92, 35 + Math.round(rawPct * 0.57)) : Math.max(prev?.percent ?? 35, 36)
+      return {
+        kind: 'download',
+        stage: rawPct !== null ? `正在下载 Chromium 浏览器（${rawPct}%）` : '正在下载 Chromium 浏览器…',
+        detail: body.slice(0, 120),
+        percent: mapped,
+      }
+    }
+    if (stageTag === 'probe') {
+      return { kind: 'verify', stage: '正在校验浏览器运行环境…', detail: '启动无头浏览器探针检查', percent: 95 }
+    }
+    if (stageTag === 'done' || stageTag === 'skip') {
+      return { kind: 'done', stage: '安装完成', detail: body.slice(0, 120), percent: 100 }
+    }
+    if (rawPct !== null) {
+      const mapped = Math.min(92, 35 + Math.round(rawPct * 0.57))
+      return { kind: 'download', stage: `正在下载组件（${rawPct}%）`, detail: body.slice(0, 120), percent: mapped }
+    }
+    return null
+  }
+
+  // 语音转字幕模型（pip faster-whisper + hf_hub/tqdm 模型下载）
+  if (key === 'asr') {
+    if (/faster-whisper|zhconv|collecting|installing collected/i.test(line)) {
+      const isInst = /installing collected/i.test(line)
+      return {
+        kind: isInst ? 'install' : 'download',
+        stage: isInst ? '正在安装转写依赖…' : '正在准备转写依赖…',
+        detail: line.slice(0, 120),
+        percent: isInst ? 22 : Math.max(prev?.percent ?? 8, 12),
+      }
+    }
+    if (rawPct !== null) {
+      const mapped = Math.min(98, 25 + Math.round(rawPct * 0.73))
+      return { kind: 'download', stage: `正在下载语音模型（${rawPct}%）`, detail: line.slice(0, 120), percent: mapped }
+    }
+    if (/ASR_MODEL_READY/.test(line)) {
+      return { kind: 'done', stage: '模型下载完成', detail: '语音转字幕模型已就绪', percent: 100 }
+    }
+    return null
+  }
+
+  // 通用解析（渲染引擎 / 采集环境 / Node 运行时）
+  if (/downloading/i.test(line)) {
+    return {
+      kind: 'download',
+      stage: rawPct !== null ? `正在下载（${rawPct}%）` : '正在下载依赖包…',
+      detail: line.slice(0, 120),
+      percent: rawPct !== null ? Math.min(92, rawPct) : Math.min(75, Math.max(prev?.percent ?? 15, (prev?.percent ?? 15) + 3)),
+    }
+  }
+  if (/collecting/i.test(line)) {
+    return {
+      kind: 'download',
+      stage: '正在解析并下载依赖…',
+      detail: line.slice(0, 120),
+      percent: Math.min(60, Math.max(prev?.percent ?? 12, (prev?.percent ?? 12) + 2)),
+    }
+  }
+  if (/installing collected|building wheel|unpacking|extracting/i.test(line)) {
+    return {
+      kind: 'install',
+      stage: '正在解压与安装组件…',
+      detail: line.slice(0, 120),
+      percent: Math.min(90, Math.max(prev?.percent ?? 65, 75)),
+    }
+  }
+  if (/successfully installed/i.test(line)) {
+    return { kind: 'verify', stage: '依赖安装完成，正在校验…', detail: line.slice(0, 120), percent: 94 }
+  }
+  if (rawPct !== null) {
+    return { kind: 'download', stage: `正在下载（${rawPct}%）`, detail: line.slice(0, 120), percent: Math.min(96, rawPct) }
+  }
+  return null
+}
+
+// ─────────────────────────────────────────────────────────────
 // 发布运行时：按需安装（613MB 的 Chromium 不进安装包）
 // ─────────────────────────────────────────────────────────────
 export type PublishRuntimeInfo = {
@@ -448,17 +605,52 @@ async function runPublishEnsure(): Promise<{ ok: boolean; text: string }> {
   const script = publishEnsureScript()
   if (!script || !existsSync(script)) return { ok: false, text: '安装包不完整：缺 publish-studio/publishing/ensure_runtime.py' }
   const runner = runtimePython()
-  const env = { ...process.env }
+  const env: NodeJS.ProcessEnv = { ...process.env, PYTHONUNBUFFERED: '1' }
   if (!env.PUBLISH_STUDIO_BOOTSTRAP_PYTHON && existsSync(runner)) {
     env.PUBLISH_STUDIO_BOOTSTRAP_PYTHON = runner
   }
+  updateSetupProgress('publish', {
+    reset: true,
+    running: true,
+    percent: 4,
+    kind: 'install',
+    stage: '正在启动隔离环境安装…',
+    detail: '准备 Python 虚拟环境与 Playwright Chromium',
+  })
   return await new Promise((done) => {
     const child = spawn(runner, [script], { cwd: dirname(script), env, windowsHide: true })
     let buf = ''
-    child.stdout?.on('data', (c) => { buf += c.toString() })
-    child.stderr?.on('data', (c) => { buf += c.toString() })
-    child.on('error', (e: any) => done({ ok: false, text: String(e?.message || e) }))
-    child.on('close', (code) => done({ ok: code === 0, text: buf.slice(-4000) }))
+    let lineBuf = ''
+    const feed = (chunk: Buffer) => {
+      const s = chunk.toString()
+      buf += s
+      if (buf.length > 40000) buf = buf.slice(-40000)
+      lineBuf += s
+      const parts = lineBuf.split(/[\r\n]+/)
+      lineBuf = parts.pop() || ''
+      for (const line of parts) {
+        const parsed = parseInstallOutputLine('publish', line, setupProgressMap.get('publish'))
+        if (parsed) updateSetupProgress('publish', parsed)
+      }
+    }
+    child.stdout?.on('data', feed)
+    child.stderr?.on('data', feed)
+    child.on('error', (e: any) => {
+      const msg = String(e?.message || e)
+      updateSetupProgress('publish', { running: false, kind: 'error', stage: '安装启动失败', detail: msg })
+      done({ ok: false, text: msg })
+    })
+    child.on('close', (code) => {
+      const ok = code === 0
+      updateSetupProgress('publish', {
+        running: false,
+        percent: ok ? 100 : (setupProgressMap.get('publish')?.percent ?? null),
+        kind: ok ? 'done' : 'error',
+        stage: ok ? '发布运行时已就绪' : '安装未完成',
+        detail: ok ? 'Playwright 与 Chromium 已安装并通过校验' : buf.split(/[\r\n]+/).filter(Boolean).slice(-2).join(' | ').slice(0, 140),
+      })
+      done({ ok, text: buf.slice(-4000) })
+    })
   })
 }
 
@@ -491,7 +683,7 @@ const PROXY_KEYS = ['HTTP_PROXY', 'HTTPS_PROXY', 'ALL_PROXY', 'http_proxy', 'htt
 function spawnStep(
   cmd: string,
   args: string[],
-  opts: { cwd?: string; timeoutMs: number; logFile?: string; stripProxy?: boolean; extraEnv?: Record<string, string> },
+  opts: { cwd?: string; timeoutMs: number; logFile?: string; stripProxy?: boolean; extraEnv?: Record<string, string>; onLine?: (line: string) => void },
 ): Promise<{ ok: boolean; output: string }> {
   return new Promise((done) => {
     const env: NodeJS.ProcessEnv = { ...process.env, PYTHONUNBUFFERED: '1', ...(opts.extraEnv || {}) }
@@ -506,6 +698,7 @@ function spawnStep(
       return
     }
     let buf = ''
+    let lineBuf = ''
     let settled = false
     const finish = (ok: boolean, extra = '') => {
       if (settled) return
@@ -519,6 +712,12 @@ function spawnStep(
       if (buf.length > 40000) buf = buf.slice(-40000)
       if (opts.logFile) {
         try { appendFileSync(opts.logFile, s) } catch { /* ignore */ }
+      }
+      if (opts.onLine) {
+        lineBuf += s
+        const parts = lineBuf.split(/[\r\n]+/)
+        lineBuf = parts.pop() || ''
+        for (const line of parts) opts.onLine(line)
       }
     }
     child.stdout?.on('data', cap)
@@ -542,21 +741,36 @@ export async function installAsrModel(
   if (!existsSync(py)) {
     return { success: false, detail: '渲染引擎还没装好，请先安装「渲染引擎」' }
   }
+  updateSetupProgress('asr', {
+    reset: true,
+    running: true,
+    percent: 5,
+    kind: 'install',
+    stage: '正在检查语音转字幕依赖…',
+    detail: `准备下载 ${model} 模型（约 480MB）`,
+  })
+  const onLine = (line: string) => {
+    const parsed = parseInstallOutputLine('asr', line, setupProgressMap.get('asr'))
+    if (parsed) updateSetupProgress('asr', parsed)
+  }
   if (!pyImportOk(py, 'faster_whisper')) {
+    updateSetupProgress('asr', { percent: 10, kind: 'download', stage: '正在安装 faster-whisper 依赖…' })
     const base = ['-m', 'pip', 'install', 'faster-whisper', 'zhconv']
     const hasProxy = PROXY_KEYS.some((k) => !!process.env[k])
-    let r = await spawnStep(py, [...base, '-i', ASR_PYPI_MIRROR], { cwd: root, timeoutMs: 600_000, logFile })
+    let r = await spawnStep(py, [...base, '-i', ASR_PYPI_MIRROR], { cwd: root, timeoutMs: 600_000, logFile, onLine })
     if (!r.ok && hasProxy) {
-      r = await spawnStep(py, [...base, '-i', ASR_PYPI_MIRROR], { cwd: root, timeoutMs: 600_000, logFile, stripProxy: true })
+      r = await spawnStep(py, [...base, '-i', ASR_PYPI_MIRROR], { cwd: root, timeoutMs: 600_000, logFile, stripProxy: true, onLine })
     }
     if (!r.ok) {
-      r = await spawnStep(py, base, { cwd: root, timeoutMs: 600_000, logFile })
+      r = await spawnStep(py, base, { cwd: root, timeoutMs: 600_000, logFile, onLine })
     }
     if (!r.ok) {
       const tail = r.output.split('\n').filter(Boolean).slice(-6).join(' | ')
+      updateSetupProgress('asr', { running: false, kind: 'error', stage: '依赖安装失败', detail: tail.slice(0, 140) })
       return { success: false, detail: `安装 faster-whisper 失败：${tail || '检查网络后重试'}` }
     }
   }
+  updateSetupProgress('asr', { percent: 25, kind: 'download', stage: '正在下载语音转字幕模型…', detail: `模型 ${model}` })
   const code = [
     'import sys',
     `sys.path.insert(0, ${JSON.stringify(root)})`,
@@ -569,10 +783,13 @@ export async function installAsrModel(
     timeoutMs: 15 * 60 * 1000,
     logFile,
     extraEnv: { HF_HUB_DISABLE_SYMLINKS_WARNING: '1' },
+    onLine,
   })
   if (!dl.ok || !hasModelBin(join(CACHE, 'asr-models'))) {
     const tail = dl.output.split('\n').filter(Boolean).slice(-6).join(' | ')
+    updateSetupProgress('asr', { running: false, kind: 'error', stage: '模型下载失败', detail: tail.slice(0, 140) })
     return { success: false, detail: `模型下载失败：${tail || '请检查网络或代理设置后重试'}` }
   }
+  updateSetupProgress('asr', { running: false, percent: 100, kind: 'done', stage: '模型已下载就绪', detail: `语音转字幕模型（${model}）已就绪` })
   return { success: true, detail: `语音转字幕模型（${model}）已下载就绪` }
 }

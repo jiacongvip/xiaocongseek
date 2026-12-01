@@ -230,13 +230,20 @@ def main() -> int:
         # 厂商适配器会往 stdout 打日志，必须转走，否则会把最终 JSON 冲掉变成「输出无效」
         import contextlib
         _real_stdout = sys.stdout
+        platform_key = str(payload.get("platform") or "").strip()
+        final_title = str(payload.get("title") or "").strip()
+        if platform_key == "xiaohongshu" and len(final_title) > 20:
+            final_title = final_title[:20].strip()
+        is_image_media = video.suffix.lower() in {".png", ".jpg", ".jpeg", ".webp", ".bmp"}
+        file_type = 1 if is_image_media else 2
+        content_mode = "image" if is_image_media else "video"
         with contextlib.redirect_stdout(sys.stderr):
             res = post_file(
-                payload.get("platform"),
+                platform_key,
                 [str(account)],
-                2,
+                file_type,
                 [str(video)],
-                payload.get("title") or "",
+                final_title,
                 payload.get("text") or "",
                 payload.get("tags") or "",
                 str(cover),
@@ -245,7 +252,7 @@ def main() -> int:
                 1,
                 None,
                 0,
-                content_mode="video",
+                content_mode=content_mode,
                 publish_driver="automation",
                 is_draft=False,
                 headless_override=bool(payload.get("headless")),

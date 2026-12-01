@@ -135,13 +135,28 @@ function baseUrl(value: unknown): string {
   return url.toString().replace(/\/+$/, '')
 }
 
-/** Read the `refs.NEW_API_TOKEN` line without parsing the rest of the YAML. */
+/** Extract `NEW_API_TOKEN` from an inline YAML flow mapping like `{ NEW_API_TOKEN: sk-... }`. */
+function parseInlineRef(flow: string): string {
+  const match = /(?:^|[{,\s])NEW_API_TOKEN\s*:\s*("(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*'|[^,}\s#]+)/.exec(flow)
+  return match ? unquote(match[1] ?? '') : ''
+}
+
+/** Read the `refs.NEW_API_TOKEN` entry without parsing the rest of the YAML (supports both block and flow `refs: { ... }`). */
 function readCredentialToken(): string {
   try {
     const lines = readFileSync(CREDENTIALS_PATH, 'utf8').split(/\r?\n/)
     let inRefs = false
     for (const line of lines) {
-      if (/^refs\s*:/.test(line)) { inRefs = true; continue }
+      const refsHeader = /^refs\s*:(.*)$/.exec(line)
+      if (refsHeader) {
+        const inline = (refsHeader[1] ?? '').trim()
+        if (inline.startsWith('{')) {
+          const hit = parseInlineRef(inline)
+          if (hit) return hit
+        }
+        inRefs = true
+        continue
+      }
       if (!inRefs) continue
       if (/^[^\s#]/.test(line) && line.trim() !== '') { inRefs = false; continue }
       const match = /^\s+NEW_API_TOKEN\s*:\s*(.+)$/.exec(line)
@@ -169,9 +184,19 @@ function unquote(raw: string): string {
 function writeCredentialToken(token: string): void {
   const original = existsSync(CREDENTIALS_PATH) ? readFileSync(CREDENTIALS_PATH, 'utf8') : 'version: 1\nrefs: {}\n'
   const lines = original.split(/\r?\n/)
-  // `refs: {}` is the empty form the writer in the wild emits; expand it first.
-  const inline = lines.findIndex(line => /^refs\s*:\s*\{\s*\}\s*$/.test(line))
-  if (inline >= 0) lines.splice(inline, 1, 'refs:')
+  // `refs: {}` or single-line flow `refs: { NEW_API_TOKEN: ... }` → expand to block form first.
+  const inline = lines.findIndex(line => /^refs\s*:\s*\{.*\}\s*$/.test(line))
+  if (inline >= 0) {
+    const body = (lines[inline] ?? '').replace(/^refs\s*:\s*\{/, '').replace(/\}\s*$/, '').trim()
+    const expanded = ['refs:']
+    if (body) {
+      for (const pair of body.split(',')) {
+        const trimmed = pair.trim()
+        if (trimmed && !/^NEW_API_TOKEN\s*:/.test(trimmed)) expanded.push(`  ${trimmed}`)
+      }
+    }
+    lines.splice(inline, 1, ...expanded)
+  }
   const header = lines.findIndex(line => /^refs\s*:/.test(line))
   const nextLine = `${token ? `  NEW_API_TOKEN: ${JSON.stringify(token)}` : ''}`
 

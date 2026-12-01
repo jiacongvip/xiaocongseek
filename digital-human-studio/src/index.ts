@@ -163,6 +163,12 @@ import {
   runIndustryHotboard,
 } from './industry-hotboard.js'
 import {
+  addWatchedCreator,
+  loadCreatorWatchlist,
+  removeWatchedCreator,
+  syncWatchedCreator,
+} from './creator-watchlist.js'
+import {
   computeRetroInsights,
   exportRetroRules,
   loadRetroReview,
@@ -174,10 +180,11 @@ import {
 } from './retro-review.js'
 import { accountMonitor, accountMonitorCapability, spaceAccountWorks } from './account-monitor.js'
 import { diagnoseMcEnv, provisionMcEnv, mcVendorRoot } from './mediacrawler-provision.js'
-import { setupStatus, setupFootprint, installAsrModel } from './setup-center.js'
+import { setupStatus, setupFootprint, installAsrModel, getSetupProgressMap, parseInstallOutputLine, updateSetupProgress } from './setup-center.js'
 import {
   listCodeAnimStyles,
   getCodeAnimStyle,
+  getCodeAnimPreviewHtml,
   resolveCodeAnimStillPath,
   renderCodeAnimHtml,
 } from './code-anim.js'
@@ -2037,7 +2044,7 @@ export async function apply(ctx: Context) {
       const credPath = join(homedir(), '.dsh', '.credentials.yaml')
       if (!existsSync(credPath)) return ''
       const raw = readFileSync(credPath, 'utf8')
-      const m = /(?:^|\n)\s*NEW_API_TOKEN\s*:\s*['"]?([^\s'"#]+)['"]?/.exec(raw)
+      const m = /(?:^|[\n{,\s])NEW_API_TOKEN\s*:\s*['"]?([^\s'",}#]+)['"]?/.exec(raw)
       return m?.[1]?.trim() || ''
     } catch {
       return ''
@@ -5019,6 +5026,28 @@ export async function apply(ctx: Context) {
           sendJson(res, 400, { success: false, error: e?.message || '读取静帧图片失败' })
         }
       }),
+      register('/digital-human-studio/code-anim/preview', async (req, res) => {
+        const method = String(req.method || 'GET').toUpperCase()
+        if (method !== 'GET' && method !== 'HEAD') {
+          sendJson(res, 405, { success: false, error: 'method not allowed' }); return
+        }
+        try {
+          const url = new URL(String(req.url || '/'), 'http://127.0.0.1')
+          const id = String(url.searchParams.get('id') || '').trim()
+          const preview = getCodeAnimPreviewHtml(id)
+          if (!preview.success || !preview.html) {
+            sendJson(res, 404, { success: false, error: preview.error || '暂无实时动效预览' }); return
+          }
+          if (method === 'HEAD') {
+            const buf = Buffer.from(preview.html, 'utf8')
+            res.writeHead(200, { 'content-type': 'text/html; charset=utf-8', 'content-length': buf.length, 'cache-control': 'public, max-age=3600' })
+            res.end(); return
+          }
+          sendHtml(res, 200, preview.html)
+        } catch (e: any) {
+          sendJson(res, 400, { success: false, error: e?.message || '生成实时动效预览失败' })
+        }
+      }),
       register('/digital-human-studio/code-anim/render', async (req, res) => {
         if (String(req.method || 'GET').toUpperCase() !== 'POST') {
           sendJson(res, 405, { success: false, error: 'method not allowed' }); return
@@ -5101,6 +5130,68 @@ export async function apply(ctx: Context) {
           const body = await readJson(req)
           const action = String(body.action || '').trim()
           const id = String(body.id || '').trim()
+          if (action === 'auto-plan') {
+            const targetId = isSpaceId(id) ? id : activeSpaceId
+            const targetSpace = spaceStore.spaces.find(item => item.id === targetId) || currentSpace(spaceStore)
+            if (!targetSpace) {
+              sendJson(res, 400, { success: false, error: '找不到目标公司' })
+              return
+            }
+            const preview = resolveIndustryHotboardQuery({
+              spaceName: targetSpace.name,
+              brief: targetSpace.brief,
+            })
+            const topicKeyword = preview.parts?.[0] || targetSpace.name || '行业干货'
+            const nowMs = Date.now()
+            const beijingDate = (offsetDays: number, hhmm: string) => {
+              const dt = new Date(nowMs + offsetDays * 86400000 + 8 * 3600000)
+              const y = dt.getUTCFullYear()
+              const m = String(dt.getUTCMonth() + 1).padStart(2, '0')
+              const d = String(dt.getUTCDate()).padStart(2, '0')
+              return `${y}-${m}-${d}T${hhmm}`
+            }
+            const slots = [
+              {
+                offset: 1,
+                hhmm: '19:30',
+                title: `【痛点避坑】${topicKeyword}最容易踩的3个坑`,
+                platform: '抖音 / 小红书',
+                notes: `热榜关键词：${preview.query}\n角度：痛点避坑型（前3秒反向警醒 + 2条可执行避坑动作）`,
+              },
+              {
+                offset: 3,
+                hhmm: '19:30',
+                title: `【真实案例】${targetSpace.name}一线客户实战复盘`,
+                platform: '抖音 / 视频号',
+                notes: `热榜关键词：${preview.query}\n角度：真实案例故事型（客户遇到的问题 -> 解决过程 -> 直观结果）`,
+              },
+              {
+                offset: 5,
+                hhmm: '19:30',
+                title: `【转化引流】${topicKeyword}怎么选不花冤枉钱`,
+                platform: '小红书 / 抖音',
+                notes: `热榜关键词：${preview.query}\n角度：转化引流型（筛出精准意向客户 + 结尾引导评论扣词领清单）`,
+              },
+            ]
+            const createdPlans = slots.map(slot =>
+              upsertPublishPlan(targetSpace.id, {
+                title: slot.title,
+                scheduledAt: beijingDate(slot.offset, slot.hhmm),
+                platform: slot.platform,
+                notes: slot.notes,
+                historyId: '',
+                status: 'pending',
+                autoSend: false,
+              }),
+            )
+            sendJson(res, 200, {
+              success: true,
+              keywords: preview.query,
+              parts: preview.parts,
+              createdPlans,
+            })
+            return
+          }
           if (action === 'portrait-restyle') {
             // 形象换装/换背景：拿人物照片当参考图，只改衣服和背景，脸保持不变
             // personImage 可以是用户自己上传的照片（data URL），不传就用形象封面
@@ -6398,6 +6489,189 @@ export async function apply(ctx: Context) {
         }
       }),
 
+      register('/digital-human-studio/hotboard/rewrite', async (req, res) => {
+        if (String(req.method || 'GET').toUpperCase() !== 'POST') {
+          sendJson(res, 405, { success: false, error: 'method not allowed' })
+          return
+        }
+        if (!sameOrigin(req)) {
+          sendJson(res, 403, { success: false, error: 'origin not allowed' })
+          return
+        }
+        if (!String(req.headers['content-type'] || '').startsWith('application/json')) {
+          sendJson(res, 415, { success: false, error: 'application/json required' })
+          return
+        }
+        try {
+          const body = await readJson(req)
+          const target = isSpaceId(String(body.space || '')) ? String(body.space) : activeSpaceId
+          const targetSpace = spaceStore.spaces.find(item => item.id === target) || currentSpace(spaceStore)
+          const title = String(body.title || '').trim()
+          if (!title) {
+            sendJson(res, 400, { success: false, error: '缺少热点标题' })
+            return
+          }
+          const angleRaw = String(body.angle || 'pain').trim()
+          const angle = angleRaw === 'case' || angleRaw === 'convert' ? angleRaw : 'pain'
+          const platformLabel = String(body.platform || 'xhs') === 'dy' ? '抖音' : '小红书'
+          const author = String(body.author || '').trim()
+          const modeLabel = String(body.mode || 'hotboard') === 'watchlist' ? '对标博主爆款仿写' : '行业热点改写'
+          const angleGuide = angle === 'case'
+            ? '切入角度：真实案例故事型（用一线真实场景/客户经历切入，讲清楚遇到的问题、怎么解决、结果如何，增强信任感）'
+            : angle === 'convert'
+              ? '切入角度：转化引流型（前半段用热点话题筛出精准意向客户，后半段自然引出自家方案，结尾给出评论扣词或私信领取动作）'
+              : '切入角度：痛点避坑型（前 3 秒直接点破客户最容易踩的坑或误区，中间给 2-3 条可立刻照做的避坑动作，最后落回自家专业服务）'
+
+          const brief = (targetSpace?.brief || {}) as Record<string, any>
+          const companyContext = {
+            公司名称: targetSpace?.name || '默认公司',
+            行业: brief.industry || '',
+            对外身份: brief.identity || brief.who || '',
+            主营卖点: brief.business || brief.selling || '',
+            目标客户: brief.audience || '',
+            客户常见痛点: brief.pains || brief.pain || '',
+            说话口吻: brief.tone || '像老板或一线行家面对面聊天，克制、实在、不说官话',
+            禁忌词: brief.taboo || brief.forbidden || '',
+          }
+
+          const system = `你是中文短视频口播编导，负责做「${modeLabel}」。
+请结合公司档案，把参考选题改写成一条 35-50 秒、可直接照着念的短视频口播稿。
+${angleGuide}
+要求：
+1. 只输出一个合法 JSON 对象，字段固定：{"script":"完整口播正文，160-240字，自然分段换行，不要写镜头说明或序号","titles":["备选标题1","备选标题2","备选标题3"],"coverText":"封面大字，10字以内"}；
+2. 严禁 AI 套话（不要写“不是X而是Y”“赋能”“闭环”“一站式”“颠覆”“极致”“降本增效”），全部说人话、讲具体细节；
+3. 严禁广告法违禁绝对化用语（不要写“第一”“最全”“100%”“包过”“根治”“全网最低”）；
+4. 如果公司档案里提供了卖点、痛点或禁忌词，必须严格遵守，不要编造虚假数据。`
+
+          const user = JSON.stringify({
+            参考选题: title,
+            来源平台: platformLabel,
+            原作者: author || undefined,
+            点赞参考: body.likedCount || undefined,
+            评论参考: body.commentCount || undefined,
+            公司档案: companyContext,
+          })
+
+          if (!defaultModelInfo(ctx)) {
+            sendJson(res, 200, {
+              success: true,
+              fallback: true,
+              reason: '当前未配置可用大模型，已返回本地口播模板',
+            })
+            return
+          }
+
+          try {
+            const { text, model } = await callModel(ctx, { system, user, maxTokens: 1200 })
+            const parsed = extractJson(text)
+            const script = String(parsed?.script || text || '').trim()
+            const titles = Array.isArray(parsed?.titles)
+              ? parsed.titles.map((t: any) => String(t || '').trim()).filter(Boolean).slice(0, 3)
+              : []
+            const coverText = String(parsed?.coverText || '').trim().slice(0, 20)
+            sendJson(res, 200, {
+              success: true,
+              fallback: false,
+              model,
+              angle,
+              script,
+              titles,
+              coverText,
+            })
+          } catch (modelErr: any) {
+            sendJson(res, 200, {
+              success: true,
+              fallback: true,
+              reason: modelErr?.message || '模型调用失败，已切换本地口播模板',
+            })
+          }
+        } catch (e: any) {
+          sendJson(res, 400, { success: false, error: e?.message || '热榜改写失败' })
+        }
+      }),
+
+      register('/digital-human-studio/creator-watchlist', async (req, res) => {
+        const method = String(req.method || 'GET').toUpperCase()
+        let spaceQuery = ''
+        try {
+          const url = new URL(String(req.url || '/'), `http://${req.headers.host || '127.0.0.1'}`)
+          spaceQuery = String(url.searchParams.get('space') || '').trim()
+        } catch { /* ignore */ }
+        const spaceId = isSpaceId(spaceQuery) ? spaceQuery : activeSpaceId
+        if (method === 'GET') {
+          try {
+            sendJson(res, 200, {
+              success: true,
+              snapshot: loadCreatorWatchlist(spaceId),
+            })
+          } catch (e: any) {
+            sendJson(res, 400, { success: false, error: e?.message || '读取盯盘库失败' })
+          }
+          return
+        }
+        if (method !== 'POST') {
+          sendJson(res, 405, { success: false, error: 'method not allowed' })
+          return
+        }
+        if (!sameOrigin(req)) {
+          sendJson(res, 403, { success: false, error: 'origin not allowed' })
+          return
+        }
+        if (!String(req.headers['content-type'] || '').startsWith('application/json')) {
+          sendJson(res, 415, { success: false, error: 'application/json required' })
+          return
+        }
+        try {
+          const body = await readJson(req)
+          const target = isSpaceId(String(body.space || '')) ? String(body.space) : spaceId
+          const action = String(body.action || '').trim()
+          if (action === 'add') {
+            const added = addWatchedCreator(target, {
+              name: String(body.name || ''),
+              platform: body.platform === 'dy' ? 'dy' : 'xhs',
+              note: body.note ? String(body.note) : undefined,
+              profileUrl: body.profileUrl ? String(body.profileUrl) : undefined,
+              sampleTitle: body.sampleTitle ? String(body.sampleTitle) : undefined,
+              sampleUrl: body.sampleUrl ? String(body.sampleUrl) : undefined,
+              likedCount: body.likedCount != null ? String(body.likedCount) : undefined,
+              commentCount: body.commentCount != null ? String(body.commentCount) : undefined,
+            })
+            sendJson(res, 200, { success: true, ...added })
+            return
+          }
+          if (action === 'remove') {
+            const creatorId = String(body.creatorId || '').trim()
+            if (!creatorId) {
+              sendJson(res, 400, { success: false, error: '缺少博主 ID' })
+              return
+            }
+            const snapshot = removeWatchedCreator(target, creatorId)
+            sendJson(res, 200, { success: true, snapshot })
+            return
+          }
+          if (action === 'sync') {
+            const creatorId = String(body.creatorId || '').trim()
+            if (!creatorId) {
+              sendJson(res, 400, { success: false, error: '缺少博主 ID' })
+              return
+            }
+            const result = await syncWatchedCreator({
+              spaceId: target,
+              creatorId,
+              maxNotes: Math.min(10, Math.max(3, Number(body.maxNotes || 8) || 8)),
+              browserMode: normalizeBrowserMode(body.browserMode ?? config.mediaCrawlerBrowserMode),
+              cdpPort: normalizeCdpPort(body.cdpPort ?? config.mediaCrawlerCdpPort, 9222),
+              pluginConfig: mediaCrawlerPluginConfig(config),
+            })
+            sendJson(res, result.success ? 200 : 400, result)
+            return
+          }
+          sendJson(res, 400, { success: false, error: '未知操作' })
+        } catch (e: any) {
+          sendJson(res, 400, { success: false, error: e?.message || '盯盘操作失败' })
+        }
+      }),
+
       // ── 一键检测中心：客户拿到桌面端，先来这里把环境装齐
       // 前端默认目录：不要让浏览器猜 ~ 在哪，统一由后端给（换机器也不会写死用户名）
       register('/digital-human-studio/paths', async (_req, res) => {
@@ -6419,6 +6693,11 @@ export async function apply(ctx: Context) {
         } catch (e: any) {
           sendJson(res, 500, { success: false, error: e?.message || '检测失败' })
         }
+      }),
+
+      register('/digital-human-studio/setup/progress', async (_req, res) => {
+        res.setHeader?.('cache-control', 'no-store')
+        sendJson(res, 200, { success: true, jobs: getSetupProgressMap() })
       }),
 
       register('/digital-human-studio/publish/runtime', async (req, res) => {
@@ -6458,15 +6737,45 @@ export async function apply(ctx: Context) {
         const body = await readJson(req).catch(() => ({}))
         const key = String((body as any)?.key || '')
         const root = resolveActiveEngineRoot(config)
+        const tailLogProgress = (targetKey: 'engine' | 'crawler', logFile: string) => {
+          let offset = 0
+          try { offset = existsSync(logFile) ? readFileSync(logFile, 'utf8').length : 0 } catch { offset = 0 }
+          const timer = setInterval(() => {
+            try {
+              if (!existsSync(logFile)) return
+              const raw = readFileSync(logFile, 'utf8')
+              if (raw.length <= offset) return
+              const chunk = raw.slice(offset)
+              offset = raw.length
+              for (const line of chunk.split(/[\r\n]+/)) {
+                const parsed = parseInstallOutputLine(targetKey, line, getSetupProgressMap()[targetKey])
+                if (parsed) updateSetupProgress(targetKey, parsed)
+              }
+            } catch { /* ignore */ }
+          }, 600)
+          return () => clearInterval(timer)
+        }
         try {
           if (key === 'engine') {
-            const r = await installEngine(root, join(tmpdir(), 'dsh-engine-install.log'))
-            sendJson(res, r.success ? 200 : 500, { success: r.success, key, detail: r.hint || '渲染引擎已就绪', steps: r.steps })
+            const logFile = join(tmpdir(), 'dsh-engine-install.log')
+            updateSetupProgress('engine', { reset: true, running: true, percent: 6, kind: 'install', stage: '正在准备渲染引擎环境…', detail: '创建虚拟环境并安装核心依赖' })
+            const stopTail = tailLogProgress('engine', logFile)
+            try {
+              const r = await installEngine(root, logFile)
+              updateSetupProgress('engine', { running: false, percent: r.success ? 100 : null, kind: r.success ? 'done' : 'error', stage: r.success ? '渲染引擎已就绪' : '安装失败', detail: r.hint || '' })
+              sendJson(res, r.success ? 200 : 500, { success: r.success, key, detail: r.hint || '渲染引擎已就绪', steps: r.steps })
+            } finally { stopTail() }
             return
           }
           if (key === 'crawler') {
-            const r = await provisionMcEnv({ confirm: true, logFile: join(tmpdir(), 'dsh-crawler-install.log') })
-            sendJson(res, r.success ? 200 : 500, { success: r.success, key, detail: r.hint || '采集环境已就绪', steps: r.steps })
+            const logFile = join(tmpdir(), 'dsh-crawler-install.log')
+            updateSetupProgress('crawler', { reset: true, running: true, percent: 6, kind: 'install', stage: '正在准备采集环境…', detail: '安装 httpx / playwright / pandas' })
+            const stopTail = tailLogProgress('crawler', logFile)
+            try {
+              const r = await provisionMcEnv({ confirm: true, logFile })
+              updateSetupProgress('crawler', { running: false, percent: r.success ? 100 : null, kind: r.success ? 'done' : 'error', stage: r.success ? '采集环境已就绪' : '安装失败', detail: r.hint || '' })
+              sendJson(res, r.success ? 200 : 500, { success: r.success, key, detail: r.hint || '采集环境已就绪', steps: r.steps })
+            } finally { stopTail() }
             return
           }
           if (key === 'asr') {
@@ -6479,28 +6788,46 @@ export async function apply(ctx: Context) {
               resolve(PLUGIN_ROOT_DIR, 'scripts', 'install-node.sh'),
               resolve(PLUGIN_ROOT_DIR, '..', 'scripts', 'install-node.sh'),
             ].find(path => existsSync(path)) || ''
+            updateSetupProgress('node', { reset: true, running: true, percent: 8, kind: 'download', stage: '正在下载 Node 运行时…', detail: '约 50MB' })
             // Windows 上没有 bash：直接下 node 的 win-x64.zip，用 powershell 解压到 ~/.dsh/runtime/node
             if (IS_WIN) {
               try {
                 const out = await installNodeOnWindows()
+                updateSetupProgress('node', { running: false, percent: 100, kind: 'done', stage: 'Node 运行时已就绪', detail: out.version })
                 sendJson(res, 200, { success: true, key, detail: `Node 已装到 ${out.dest}（${out.version}，下次启动生效）` })
               } catch (e: any) {
-                sendJson(res, 500, { success: false, key, detail: String(e?.message || e).slice(-3000) })
+                const errText = String(e?.message || e).slice(-3000)
+                updateSetupProgress('node', { running: false, kind: 'error', stage: '安装失败', detail: errText.slice(0, 140) })
+                sendJson(res, 500, { success: false, key, detail: errText })
               }
               return
             }
             if (!existsSync(script)) {
+              updateSetupProgress('node', { running: false, kind: 'error', stage: '缺少安装脚本', detail: '找不到 scripts/install-node.sh' })
               sendJson(res, 400, { success: false, key, detail: '找不到 scripts/install-node.sh（安装包不完整）' })
               return
             }
             const out = await new Promise<{ ok: boolean; text: string }>((done) => {
               const child = spawn('bash', [script], { cwd: dirname(script), env: process.env })
               let buf = ''
-              child.stdout.on('data', (c) => { buf += c.toString() })
-              child.stderr.on('data', (c) => { buf += c.toString() })
+              let lineBuf = ''
+              const feed = (c: Buffer) => {
+                const s = c.toString()
+                buf += s
+                lineBuf += s
+                const parts = lineBuf.split(/[\r\n]+/)
+                lineBuf = parts.pop() || ''
+                for (const line of parts) {
+                  const parsed = parseInstallOutputLine('node', line, getSetupProgressMap()['node'])
+                  if (parsed) updateSetupProgress('node', parsed)
+                }
+              }
+              child.stdout.on('data', feed)
+              child.stderr.on('data', feed)
               child.on('error', (e) => done({ ok: false, text: String(e?.message || e) }))
               child.on('close', (code) => done({ ok: code === 0, text: buf.slice(-3000) }))
             })
+            updateSetupProgress('node', { running: false, percent: out.ok ? 100 : null, kind: out.ok ? 'done' : 'error', stage: out.ok ? 'Node 运行时已就绪' : '安装失败', detail: out.ok ? '下次启动生效' : out.text.slice(0, 140) })
             sendJson(res, out.ok ? 200 : 500, {
               success: out.ok,
               key,

@@ -1,5 +1,6 @@
 // @ts-nocheck — 半成品数字人 UI，打包先过类型门禁（登录链路不受影响）
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useId, useRef, useState } from 'react'
+import css from './DigitalHumanRetroReview.module.css'
 
 type RetroRule = {
   id: string
@@ -68,61 +69,13 @@ type RetroScan = {
   errors: string[]
 }
 
-type RetroSnapshot = {
-  version: 1
-  spaceId: string
-  skills: RetroRule[]
-  lastScan: RetroScan
-}
-
 type Props = {
   spaceId: string
   companyName: string
   onPickCompany?: () => void
 }
 
-const CARD: React.CSSProperties = {
-  background: '#141a23',
-  border: '1px solid #232b37',
-  borderRadius: 12,
-  padding: '16px 18px',
-  minWidth: 0,
-}
-
 const WORK_PAGE = 12
-
-const BTN: React.CSSProperties = {
-  padding: '8px 14px',
-  borderRadius: 999,
-  border: '1px solid #2a3340',
-  background: '#171d27',
-  color: '#d5dae4',
-  fontSize: 12,
-  cursor: 'pointer',
-}
-
-const PILL: React.CSSProperties = {
-  display: 'inline-flex',
-  alignItems: 'center',
-  gap: 6,
-  padding: '4px 11px',
-  borderRadius: 999,
-  border: '1px solid #232b37',
-  background: '#141a23',
-  fontSize: 12,
-  color: '#7c8696',
-}
-
-const CARD_TITLE: React.CSSProperties = {
-  fontSize: 13,
-  color: '#8c95a4',
-  fontWeight: 600,
-  letterSpacing: '.02em',
-}
-
-const GREEN = '#f5c542'
-const RED = '#ff7b72'
-const AMBER = '#f5c542'
 
 function fmt(n: number): string {
   if (!Number.isFinite(n)) return '—'
@@ -131,43 +84,61 @@ function fmt(n: number): string {
   return String(Math.round(n))
 }
 
-function pct(n: number | null | undefined): string {
-  if (n === null || n === undefined || !Number.isFinite(n)) return '—'
-  return `${(n * 100).toFixed(2)}%`
-}
-
-function TrendSvg({ points, mode }: { points: { day: string; works: number; engagement: number; views: number }[]; mode: 'works' | 'engagement' | 'views' }) {
-  if (points.length === 0) return <div style={{ color: '#8c95a4', fontSize: 12 }}>还没有数据点。</div>
+function TrendSvg({
+  points,
+  mode,
+}: {
+  points: { day: string; works: number; engagement: number; views: number }[]
+  mode: 'works' | 'engagement' | 'views'
+}) {
+  const gradId = useId()
+  if (points.length === 0) return <div className={css.emptyText}>还没有趋势数据点。</div>
   const W = 640
-  const H = 190
-  const PAD = { l: 34, r: 10, t: 14, b: 24 }
+  const H = 196
+  const PAD = { l: 38, r: 12, t: 14, b: 26 }
   const values = points.map(p => (mode === 'works' ? p.works : mode === 'views' ? p.views : p.engagement))
   const max = Math.max(1, ...values)
   const n = points.length
-  const x = (i: number) => PAD.l + (i * (W - PAD.l - PAD.r)) / Math.max(1, n - 1)
+  const x = (i: number) => (n === 1 ? (PAD.l + W - PAD.r) / 2 : PAD.l + (i * (W - PAD.l - PAD.r)) / (n - 1))
   const y = (v: number) => H - PAD.b - (v / max) * (H - PAD.t - PAD.b)
-  const line = points.map((p, i) => `${x(i).toFixed(1)},${y(values[i]).toFixed(1)}`).join(' ')
+  const line = points.map((_, i) => `${x(i).toFixed(1)},${y(values[i]).toFixed(1)}`).join(' ')
+  const area = `${x(0).toFixed(1)},${(H - PAD.b).toFixed(1)} ${line} ${x(n - 1).toFixed(1)},${(H - PAD.b).toFixed(1)}`
   const ticks = 4
-  const color = mode === 'works' ? '#f5c542' : mode === 'views' ? '#a78bfa' : '#f5c542'
+  const stroke = mode === 'views' ? 'var(--chart-views)' : mode === 'works' ? 'var(--ink)' : 'var(--brand)'
+
   return (
-    <svg viewBox={`0 0 ${W} ${H}`} style={{ width: '100%', height: 'auto', display: 'block' }} role="img" aria-label={`每日${mode === 'works' ? '作品数' : mode === 'views' ? '播放' : '互动'}趋势`}>
+    <svg
+      viewBox={`0 0 ${W} ${H}`}
+      style={{ width: '100%', height: 'auto', display: 'block' }}
+      role="img"
+      aria-label={`每日${mode === 'works' ? '作品数' : mode === 'views' ? '播放' : '互动'}趋势`}
+    >
+      <defs>
+        <linearGradient id={gradId} x1="0" y1="0" x2="0" y2="1">
+          <stop offset="0%" stopColor={stroke} stopOpacity="0.18" />
+          <stop offset="100%" stopColor={stroke} stopOpacity="0" />
+        </linearGradient>
+      </defs>
       {Array.from({ length: ticks + 1 }, (_, i) => {
         const gy = PAD.t + (i * (H - PAD.t - PAD.b)) / ticks
         return (
           <g key={i}>
-            <line x1={PAD.l} y1={gy} x2={W - PAD.r} y2={gy} stroke="#242c38" strokeWidth={1} />
-            <text x={PAD.l - 6} y={gy + 4} fontSize={10} fill="#7c8696" textAnchor="end">{fmt(Math.round(max * (1 - i / ticks)))}</text>
+            <line x1={PAD.l} y1={gy} x2={W - PAD.r} y2={gy} stroke="var(--line)" strokeWidth={1} />
+            <text x={PAD.l - 8} y={gy + 4} fontSize={10} fill="var(--ink3)" textAnchor="end">
+              {fmt(Math.round(max * (1 - i / ticks)))}
+            </text>
           </g>
         )
       })}
-      <polyline points={line} fill="none" stroke={color} strokeWidth={2} strokeLinejoin="round" strokeLinecap="round" />
+      {n > 1 ? <polygon points={area} fill={`url(#${gradId})`} /> : null}
+      <polyline points={line} fill="none" stroke={stroke} strokeWidth={2} strokeLinejoin="round" strokeLinecap="round" />
       {points.map((p, i) => (
-        <circle key={p.day} cx={x(i)} cy={y(values[i])} r={2.6} fill={color}>
-          <title>{`${p.day} · ${values[i]}`}</title>
+        <circle key={p.day} cx={x(i)} cy={y(values[i])} r={2.8} fill={stroke}>
+          <title>{`${p.day} · ${fmt(values[i])}`}</title>
         </circle>
       ))}
-      {points.length > 1 ? <text x={PAD.l} y={H - 8} fontSize={10} fill="#7c8696">{points[0].day}</text> : null}
-      {points.length > 1 ? <text x={W - PAD.r} y={H - 8} fontSize={10} fill="#7c8696" textAnchor="end">{points[n - 1].day}</text> : null}
+      {points.length > 0 ? <text x={PAD.l} y={H - 8} fontSize={10} fill="var(--ink3)">{points[0].day}</text> : null}
+      {points.length > 1 ? <text x={W - PAD.r} y={H - 8} fontSize={10} fill="var(--ink3)" textAnchor="end">{points[n - 1].day}</text> : null}
     </svg>
   )
 }
@@ -181,16 +152,16 @@ export function DigitalHumanRetroReview({ spaceId, companyName, onPickCompany }:
   const [trendView, setTrendView] = useState<'chart' | 'table'>('chart')
   const [workSort, setWorkSort] = useState<'time' | 'views' | 'engagement'>('time')
   const [workOpen, setWorkOpen] = useState(false)
-  const [narrow, setNarrow] = useState(false)
   const [busy, setBusy] = useState(false)
   const [learning, setLearning] = useState(false)
+  const [exporting, setExporting] = useState(false)
+  const [togglingId, setTogglingId] = useState('')
   const [error, setError] = useState('')
   const [notice, setNotice] = useState('')
   const [exportPath, setExportPath] = useState('')
   const live = useRef(true)
   const spaceRef = useRef(spaceId)
   spaceRef.current = spaceId
-  void companyName
 
   const post = useCallback(async (body: Record<string, unknown>) => {
     const response = await fetch('/digital-human-studio/retro-review', {
@@ -236,7 +207,7 @@ export function DigitalHumanRetroReview({ spaceId, companyName, onPickCompany }:
         return
       }
       setSkills(value.skills ?? [])
-      setNotice(value.added?.length ? `新提炼 ${value.added.length} 条规则，待你确认启用。` : '数据不足以产生新规则（已有规则不重复提案）。')
+      setNotice(value.added?.length ? `新提炼 ${value.added.length} 条规则，待你确认启用。` : '当前数据暂无可新增的规则（已有规则不重复提案）。')
     } catch (e) {
       setError(e instanceof Error ? e.message : '提炼失败')
     } finally {
@@ -245,6 +216,7 @@ export function DigitalHumanRetroReview({ spaceId, companyName, onPickCompany }:
   }, [post])
 
   const toggle = useCallback(async (rule: RetroRule) => {
+    setTogglingId(rule.id)
     setError('')
     try {
       const action = rule.status === 'active' ? 'deactivate' : 'activate'
@@ -256,10 +228,13 @@ export function DigitalHumanRetroReview({ spaceId, companyName, onPickCompany }:
       setSkills(value.skills ?? [])
     } catch (e) {
       setError(e instanceof Error ? e.message : '操作失败')
+    } finally {
+      if (live.current) setTogglingId('')
     }
   }, [post])
 
   const exportRules = useCallback(async () => {
+    setExporting(true)
     setError('')
     setNotice('')
     try {
@@ -273,21 +248,16 @@ export function DigitalHumanRetroReview({ spaceId, companyName, onPickCompany }:
       setNotice(`已导出规则文件：${value.path ?? ''}`)
     } catch (e) {
       setError(e instanceof Error ? e.message : '导出失败')
+    } finally {
+      if (live.current) setExporting(false)
     }
   }, [post])
-
-  useEffect(() => {
-    const onResize = () => setNarrow(window.innerWidth < 1080)
-    onResize()
-    window.addEventListener('resize', onResize)
-    return () => window.removeEventListener('resize', onResize)
-  }, [])
 
   useEffect(() => {
     live.current = true
     void load()
     return () => { live.current = false }
-  }, [load])
+  }, [load, spaceId])
 
   const workRows = insights?.workRows ?? []
   const sortedWorks = [...workRows].sort((a, b) => {
@@ -302,107 +272,155 @@ export function DigitalHumanRetroReview({ spaceId, companyName, onPickCompany }:
   const mode = insights?.byPlatformMode ?? 'engaged'
 
   return (
-    <div style={{ display: 'flex', flexDirection: 'column', gap: 12, padding: 14, background: '#0b0f14', borderRadius: 14 }}>
-
+    <div className={css.root}>
       {/* 顶栏 */}
-      <div style={{ display: 'flex', alignItems: 'flex-end', justifyContent: 'space-between', gap: 12, flexWrap: 'wrap', padding: '2px 4px' }}>
-        <div>
-          <div style={{ fontSize: 20, fontWeight: 700, color: '#eef1f6', letterSpacing: '-.01em' }}>自媒体工作台 · 复盘</div>
-          <div style={{ fontSize: 12, color: '#7c8696', marginTop: 4 }}>
-            只看自己账号的作品（本机登录态直连，不调第三方接口）。口径与工作台一致：互动 = 赞 + 评 + 转 + 藏。
+      <header className={css.head}>
+        <div className={css.headText}>
+          <div className={css.titleRow}>
+            <h2 className={css.title}>数据复盘</h2>
+            {companyName ? <span className={css.companyTag}>{companyName}</span> : null}
           </div>
+          <p className={css.subtitle}>
+            汇总已同步账号的作品播放与互动表现，沉淀可复用的内容规则（互动 = 赞 + 评 + 转 + 藏）。
+          </p>
         </div>
-        <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
-          <button type="button" onClick={() => void load()} disabled={busy} style={BTN}>{busy ? '读取中…' : '重新读取数据'}</button>
-          <button type="button" onClick={() => void learn()} disabled={learning || busy} style={BTN}>{learning ? '提炼中…' : '从数据提炼规则'}</button>
-          <button type="button" onClick={() => void exportRules()} disabled={!skills.length} style={{ ...BTN, background: skills.length ? '#f5c542' : '#171d27', color: skills.length ? '#1c1508' : '#7c8696', borderColor: skills.length ? '#f5c542' : '#2a3340' }}>导出规则</button>
-          {onPickCompany ? <button type="button" onClick={onPickCompany} style={BTN}>换公司</button> : null}
+        <div className={css.actions}>
+          <button type="button" onClick={() => void load()} disabled={busy} className={css.btn}>
+            {busy ? '读取中…' : '刷新数据'}
+          </button>
+          <button type="button" onClick={() => void learn()} disabled={learning || busy} className={css.btn}>
+            {learning ? '提炼中…' : '从数据提炼规则'}
+          </button>
+          <button
+            type="button"
+            onClick={() => void exportRules()}
+            disabled={!skills.length || exporting}
+            className={`${css.btn} ${skills.length ? css.btnPrimary : ''}`}
+          >
+            {exporting ? '导出中…' : '导出规则'}
+          </button>
+          {onPickCompany ? (
+            <button type="button" onClick={onPickCompany} className={css.btn}>
+              切换公司
+            </button>
+          ) : null}
         </div>
-      </div>
+      </header>
 
-      {/* 数据源 pill */}
-      <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap', padding: '0 4px' }}>
-        <span style={{ display: 'inline-flex', alignItems: 'center', gap: 7, padding: '4px 11px', borderRadius: 999, border: '1px solid #232b37', background: '#141a23', fontSize: 12, color: '#a9b2c1' }}>
-          <span style={{ width: 7, height: 7, borderRadius: 999, background: '#3fb950', display: 'inline-block' }} />
+      {/* 数据源状态条 */}
+      <div className={css.sourceBar}>
+        <span className={css.sourcePill}>
+          <span className={css.statusDot} aria-hidden="true" />
           {dataSource?.mode === 'account'
-            ? `${dataSource.accounts.map(a => `${a.platform}·${a.nickname}`).join(' / ') || '账号'} · 作品 ${dataSource.accountWorks} 条 · 对标样本 ${dataSource.sampleWorks} 条`
+            ? `${dataSource.accounts.map(a => `${a.platform}·${a.nickname}`).join(' / ') || '已绑定账号'} · 作品 ${dataSource.accountWorks} 条 · 对标样本 ${dataSource.sampleWorks} 条`
             : scan
               ? `${scan.source} · 作品 ${scan.works} 条 · 评论 ${scan.comments} 条`
-              : '正在扫描…'}
+              : '正在同步数据…'}
         </span>
-        {dataSource?.sampleComments ? <span style={PILL}>评论样本 {dataSource.sampleComments} 条</span> : null}
-        {scan?.errors?.length ? <span style={{ ...PILL, color: '#f5c542' }}>{scan.errors.length} 个扫描告警</span> : null}
+        {dataSource?.sampleComments ? <span className={css.metaPill}>评论样本 {dataSource.sampleComments} 条</span> : null}
+        {scan?.errors?.length ? <span className={`${css.metaPill} ${css.warnPill}`}>{scan.errors.length} 条数据提醒</span> : null}
       </div>
 
-      {error ? <div style={{ background: '#3a211d', border: '1px solid #5a2b26', borderRadius: 8, padding: '8px 12px', fontSize: 13, color: RED }}>{error}</div> : null}
-      {notice ? <div style={{ background: '#1d2a22', border: '1px solid #2f4a3a', borderRadius: 8, padding: '8px 12px', fontSize: 13, color: '#3fb950' }}>{notice}</div> : null}
-      {exportPath ? <div style={{ fontSize: 11, color: '#7c8696', padding: '0 4px' }}>已导出：{exportPath}</div> : null}
+      {error ? <div className={css.alertError} role="alert">{error}</div> : null}
+      {notice ? <div className={css.alertNotice} role="status">{notice}</div> : null}
+      {exportPath ? <div className={css.exportPath}>已导出至：{exportPath}</div> : null}
 
-      {/* Hero */}
-      {insights ? (
-        <div style={{ border: '1px solid #232b37', borderRadius: 14, padding: '22px 24px', background: 'linear-gradient(180deg, #151b24 0%, #10151d 100%)' }}>
-          <div style={{ fontSize: 22, lineHeight: 1.55, fontWeight: 600, color: '#e8ecf2', letterSpacing: '-.01em' }}>
-            <span style={{ color: '#f5c542' }}>{totals?.works ?? 0}</span> 条作品，累计播放
-            <span style={{ color: '#f5c542' }}> {fmt(totals?.views ?? 0)}</span>，带来
-            <span style={{ color: '#f5c542' }}> {fmt(totals?.engagement ?? 0)}</span> 次互动
-            {insights.topWorks[0] ? <>，最拿得出手的是「<span style={{ color: '#f5c542' }}>{insights.topWorks[0].title.length > 30 ? `${insights.topWorks[0].title.slice(0, 30)}…` : insights.topWorks[0].title}</span>」</> : null}
+      {/* Hero 概览卡 */}
+      {busy && !insights ? (
+        <div className={css.hero} aria-label="加载概览数据">
+          <div className={css.skeleton} style={{ height: 26, width: '72%' }} />
+          <div className={css.kpiGrid}>
+            {Array.from({ length: 5 }).map((_, i) => (
+              <div key={i} className={css.kpiItem}>
+                <div className={css.skeleton} style={{ height: 12, width: 48 }} />
+                <div className={css.skeleton} style={{ height: 26, width: 78, marginTop: 4 }} />
+              </div>
+            ))}
           </div>
-          <div style={{ display: 'flex', gap: 40, marginTop: 18, flexWrap: 'wrap' }}>
+        </div>
+      ) : insights ? (
+        <section className={css.hero} aria-label="复盘总览">
+          <div className={css.heroHeadline}>
+            共复盘 <span className={css.heroAccent}>{totals?.works ?? 0}</span> 条作品，累计播放{' '}
+            <span className={css.heroAccent}>{fmt(totals?.views ?? 0)}</span>，收获{' '}
+            <span className={css.heroAccent}>{fmt(totals?.engagement ?? 0)}</span> 次互动
+            {insights.topWorks[0] ? (
+              <>
+                ，表现最佳的是「
+                <span className={css.heroTitleQuote}>
+                  {insights.topWorks[0].title.length > 30 ? `${insights.topWorks[0].title.slice(0, 30)}…` : insights.topWorks[0].title}
+                </span>
+                」
+              </>
+            ) : null}
+          </div>
+          <div className={css.kpiGrid}>
             {([
               ['互动率', engagementRate === null ? '—' : `${(engagementRate * 100).toFixed(1)}%`],
               ['总播放', fmt(totals?.views ?? 0)],
               ['总互动', fmt(totals?.engagement ?? 0)],
-              ['平台', insights.byPlatform.length ? insights.byPlatform.map(p => p.platform).join(' / ') : '—'],
-              ['作品', `${totals?.works ?? 0} 条`],
+              ['覆盖平台', insights.byPlatform.length ? insights.byPlatform.map(p => p.platform).join(' / ') : '—'],
+              ['作品数', `${totals?.works ?? 0} 条`],
             ] as const).map(([label, value]) => (
-              <div key={label}>
-                <div style={{ fontSize: 11, color: '#7c8696', marginBottom: 4, letterSpacing: '.04em' }}>{label}</div>
-                <div style={{ fontSize: 24, color: '#eef1f6', fontWeight: 600, fontVariantNumeric: 'tabular-nums' }}>{value}</div>
+              <div key={label} className={css.kpiItem}>
+                <span className={css.kpiLabel}>{label}</span>
+                <span className={css.kpiValue} title={value}>{value}</span>
               </div>
             ))}
           </div>
-          {dataSource?.note ? <div style={{ marginTop: 16, fontSize: 12, color: '#7c8696', lineHeight: 1.7 }}>{dataSource.note}</div> : null}
+          {dataSource?.note ? <div className={css.heroNote}>{dataSource.note}</div> : null}
+        </section>
+      ) : (
+        <div className={css.card}>
+          <div className={css.emptyText}>暂无可复盘的数据，请先在「账号」页同步作品，或点击上方「刷新数据」。</div>
         </div>
-      ) : <div style={{ ...CARD, color: '#7c8696', fontSize: 13 }}>正在读取账号作品…</div>}
+      )}
 
-      {/* 主网格：左宽右窄 */}
-      <div style={{ display: 'grid', gridTemplateColumns: narrow ? '1fr' : '1.35fr .95fr', gap: 12, alignItems: 'start' }}>
-        {/* 每日互动 */}
-        <section style={{ ...CARD, gridColumn: narrow ? 'auto' : '1', minHeight: 320 }} aria-label="每日互动">
-          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
-            <div style={CARD_TITLE}>每日互动</div>
-            <div style={{ display: 'flex', gap: 6 }}>
-              {([['chart', '图'], ['table', '表']] as const).map(([key, label]) => (
-                <button key={key} type="button" onClick={() => setTrendView(key)} style={{
-                  padding: '3px 10px',
-                  borderRadius: 8,
-                  border: trendView === key ? '1px solid #f5c542' : '1px solid #2a3340',
-                  background: trendView === key ? '#3a3115' : '#171d27',
-                  color: trendView === key ? '#f5c542' : '#a9b2c1',
-                  fontSize: 11,
-                  cursor: 'pointer',
-                }}>{label}</button>
-              ))}
-              {(['engagement', 'works', 'views'] as const).map(m => (
-                <button key={m} type="button" onClick={() => setTrendMode(m)} style={{
-                  padding: '3px 8px',
-                  borderRadius: 8,
-                  border: trendMode === m ? '1px solid #3a3115' : '1px solid #2a3340',
-                  background: trendMode === m ? '#2a2410' : '#171d27',
-                  color: trendMode === m ? '#f5c542' : '#7c8696',
-                  fontSize: 11,
-                  cursor: 'pointer',
-                }}>{m === 'engagement' ? '互动' : m === 'works' ? '作品' : '播放'}</button>
-              ))}
+      {/* 主网格：左趋势 + 右平台分布 */}
+      <div className={css.mainGrid}>
+        {/* 每日趋势 */}
+        <section className={css.card} aria-label="每日趋势">
+          <div className={css.cardHead}>
+            <div className={css.cardTitle}>每日趋势</div>
+            <div className={css.controlsRow}>
+              <div className={css.segGroup} role="group" aria-label="视图切换">
+                {([['chart', '图'], ['table', '表']] as const).map(([key, label]) => (
+                  <button
+                    key={key}
+                    type="button"
+                    onClick={() => setTrendView(key)}
+                    className={trendView === key ? `${css.segBtn} ${css.segBtnOn}` : css.segBtn}
+                  >
+                    {label}
+                  </button>
+                ))}
+              </div>
+              <div className={css.segGroup} role="group" aria-label="指标切换">
+                {(['engagement', 'works', 'views'] as const).map(m => (
+                  <button
+                    key={m}
+                    type="button"
+                    onClick={() => setTrendMode(m)}
+                    className={trendMode === m ? `${css.segBtn} ${css.segBtnOn}` : css.segBtn}
+                  >
+                    {m === 'engagement' ? '互动' : m === 'works' ? '作品' : '播放'}
+                  </button>
+                ))}
+              </div>
             </div>
           </div>
-          {trendView === 'chart' ? (
-            <div style={{ marginTop: 6 }}><TrendSvg points={insights?.trend ?? []} mode={trendMode} /></div>
+
+          {busy && !insights ? (
+            <div className={css.skeleton} style={{ height: 196, width: '100%', marginTop: 12 }} />
+          ) : trendView === 'chart' ? (
+            <div className={css.chartWrap}>
+              <TrendSvg points={insights?.trend ?? []} mode={trendMode} />
+            </div>
           ) : (
-            <div style={{ marginTop: 8, maxHeight: 300, overflowY: 'auto' }}>
+            <div className={css.trendTable}>
               {[...(insights?.trend ?? [])].reverse().map(p => (
-                <div key={p.day} style={{ display: 'flex', justifyContent: 'space-between', padding: '5px 2px', borderTop: '1px solid #212936', fontSize: 12, color: '#d5dae4' }}>
-                  <span style={{ color: '#7c8696' }}>{p.day}</span>
+                <div key={p.day} className={css.trendRow}>
+                  <span className={css.trendRowDay}>{p.day}</span>
                   <span>{p.works} 条 · 互动 {fmt(p.engagement)} · 播放 {fmt(p.views)}</span>
                 </div>
               ))}
@@ -411,140 +429,156 @@ export function DigitalHumanRetroReview({ spaceId, companyName, onPickCompany }:
         </section>
 
         {/* 平台分布 */}
-        <section style={{ ...CARD, gridColumn: narrow ? 'auto' : '2' }} aria-label="平台分布">
-          <div style={{ display: 'flex', alignItems: 'baseline', justifyContent: 'space-between' }}>
-            <div style={CARD_TITLE}>平台分布</div>
-            <span style={{ fontSize: 11, color: '#7c8696' }}>{mode === 'views' ? '播放' : '互动'}</span>
+        <section className={css.card} aria-label="平台分布">
+          <div className={css.cardHead}>
+            <div className={css.cardTitle}>平台分布</div>
+            <span className={css.cardSub}>按{mode === 'views' ? '播放' : '互动'}</span>
           </div>
           {insights?.byPlatform.length ? insights.byPlatform.map(p => {
             const max = Math.max(1, ...insights.byPlatform.map(x => (mode === 'views' ? x.views : x.engaged)))
             const v = mode === 'views' ? p.views : p.engaged
             return (
-              <div key={p.platform} style={{ marginTop: 12 }}>
-                <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: 12, color: '#d5dae4' }}>
+              <div key={p.platform} className={css.barRow}>
+                <div className={css.barMeta}>
                   <span>{p.platform} · {p.works} 条</span>
-                  <span style={{ color: '#f5c542' }}>{fmt(v)}</span>
+                  <span className={css.barVal}>{fmt(v)}</span>
                 </div>
-                <div style={{ height: 6, borderRadius: 999, background: '#242c38', marginTop: 5, overflow: 'hidden' }}>
-                  <i style={{ display: 'block', height: '100%', width: `${Math.max(2, (v / max) * 100)}%`, background: '#f5c542', borderRadius: 999 }} />
+                <div className={css.barTrack}>
+                  <i className={css.barFill} style={{ width: `${Math.max(2, (v / max) * 100)}%` }} />
                 </div>
               </div>
             )
-          }) : <div style={{ color: '#8c95a4', fontSize: 12, marginTop: 8 }}>暂无数据。</div>}
+          }) : <div className={css.emptyText}>暂无平台分布数据。</div>}
 
-          <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 8, marginTop: 16 }}>
+          <div className={css.metricTiles}>
             {([
-              ['赞', fmt(totals?.likes ?? 0)],
+              ['点赞', fmt(totals?.likes ?? 0)],
               ['评论', fmt(totals?.comments ?? 0)],
               ['转发', fmt(totals?.shares ?? 0)],
               ['收藏', fmt(totals?.saves ?? 0)],
             ] as const).map(([label, value]) => (
-              <div key={label} style={{ border: '1px solid #232b37', background: '#171d27', borderRadius: 10, padding: '10px 12px' }}>
-                <div style={{ fontSize: 11, color: '#7c8696' }}>{label}</div>
-                <div style={{ fontSize: 20, color: '#eef1f6', fontWeight: 600, marginTop: 4, fontVariantNumeric: 'tabular-nums' }}>{value}</div>
+              <div key={label} className={css.metricTile}>
+                <div className={css.metricTileLabel}>{label}</div>
+                <div className={css.metricTileVal}>{value}</div>
               </div>
             ))}
           </div>
-          <div style={{ fontSize: 11, color: '#7c8696', marginTop: 12, lineHeight: 1.7 }}>
-            {mode === 'views' ? '各平台都有播放数据，横条按播放排序。' : '缺少播放数据时按互动排序，不硬算播放。'}
+          <div className={css.cardFootHint}>
+            {mode === 'views' ? '各平台均有播放数据，横条按播放量排序。' : '部分平台暂无播放数据时，自动按互动量排序。'}
           </div>
         </section>
 
-        {/* 表现最好 */}
-        <section style={{ ...CARD, gridColumn: narrow ? 'auto' : '1' }} aria-label="表现最好">
-          <div style={{ display: 'flex', alignItems: 'baseline', justifyContent: 'space-between' }}>
-            <div style={CARD_TITLE}>表现最好的内容</div>
-            <span style={{ fontSize: 11, color: '#7c8696' }}>Top 5</span>
+        {/* 表现最好 Top 5 */}
+        <section className={css.card} aria-label="表现最好的内容">
+          <div className={css.cardHead}>
+            <div className={css.cardTitle}>表现最好的内容</div>
+            <span className={css.cardSub}>Top 5</span>
           </div>
           {insights?.topWorks.length ? (
-            <div style={{ display: 'flex', flexDirection: 'column', gap: 4, marginTop: 10 }}>
+            <div className={css.topList}>
               {insights.topWorks.map((w, i) => {
                 const row = workRows.find(x => x.id === w.id)
                 return (
-                  <div key={w.id} style={{ display: 'flex', alignItems: 'center', gap: 12, padding: '9px 0', borderTop: i ? '1px solid #212936' : 'none' }}>
-                    <div style={{ width: 18, color: '#5c6675', fontSize: 12, flex: 'none' }}>{i + 1}</div>
-                    <div style={{ width: 56, height: 56, borderRadius: 6, overflow: 'hidden', background: '#242c38', flex: 'none' }}>
-                      {row?.cover ? <img src={row.cover} alt="" referrerPolicy="no-referrer" loading="lazy" style={{ width: '100%', height: '100%', objectFit: 'cover', display: 'block' }} /> : null}
+                  <div key={w.id} className={css.topItem}>
+                    <span className={i < 3 ? `${css.topRank} ${css.topRankLead}` : css.topRank}>{i + 1}</span>
+                    <div className={css.topThumb}>
+                      {row?.cover ? <img src={row.cover} alt="" referrerPolicy="no-referrer" loading="lazy" /> : null}
                     </div>
-                    <div style={{ minWidth: 0, flex: '1 1 auto' }}>
-                      <div style={{ fontSize: 13, color: '#e8ecf2', lineHeight: 1.45, display: '-webkit-box', WebkitLineClamp: 2, WebkitBoxOrient: 'vertical', overflow: 'hidden' }}>{w.title}</div>
-                      <div style={{ fontSize: 11, color: '#7c8696', marginTop: 4 }}>
+                    <div className={css.topMain}>
+                      <div className={css.topTitle} title={w.title}>{w.title}</div>
+                      <div className={css.topMeta}>
                         {w.platform} · 播放 {row?.views === null || row?.views === undefined ? '—' : fmt(row.views)} · 赞 {fmt(row?.likes ?? 0)} · 藏 {fmt(row?.saves ?? 0)}
                       </div>
                     </div>
-                    <div style={{ fontSize: 18, color: '#f5c542', fontWeight: 600, flex: 'none', fontVariantNumeric: 'tabular-nums' }}>{fmt(w.engagement)}</div>
+                    <div className={css.topScore}>{fmt(w.engagement)}</div>
                   </div>
                 )
               })}
             </div>
-          ) : <div style={{ color: '#8c95a4', fontSize: 12, marginTop: 8 }}>暂无数据。</div>}
+          ) : <div className={css.emptyText}>暂无高表现作品记录。</div>}
         </section>
 
-        {/* 建议 */}
-        <section style={{ ...CARD, gridColumn: narrow ? 'auto' : '2' }} aria-label="给你的建议">
-          <div style={{ display: 'flex', alignItems: 'baseline', justifyContent: 'space-between' }}>
-            <div style={CARD_TITLE}>给你的建议</div>
-            <span style={{ fontSize: 11, color: '#7c8696' }}>{skills.length} 条</span>
+        {/* 规则与优化建议 */}
+        <section className={css.card} aria-label="优化建议与规则">
+          <div className={css.cardHead}>
+            <div className={css.cardTitle}>优化建议与规则</div>
+            <span className={css.cardSub}>{skills.length} 条</span>
           </div>
           {skills.length ? (
-            <div style={{ display: 'flex', flexDirection: 'column', gap: 8, marginTop: 10 }}>
-              {skills.map(r => (
-                <div key={r.id} style={{ border: '1px solid #232b37', borderRadius: 10, padding: '11px 12px', background: r.status === 'active' ? '#1a231d' : '#171d27' }}>
-                  <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
-                    <b style={{ fontSize: 13, color: '#eef1f6' }}>{r.title}</b>
-                    <span style={{ fontSize: 10, color: r.status === 'active' ? '#3fb950' : '#f5c542', border: `1px solid ${r.status === 'active' ? '#2f4a3a' : '#3a3115'}`, borderRadius: 999, padding: '1px 7px' }}>{r.status === 'active' ? '已启用' : r.status === 'exported' ? '已导出' : '待确认'}</span>
+            <div className={css.ruleList}>
+              {skills.map(r => {
+                const isActive = r.status === 'active'
+                const isExported = r.status === 'exported'
+                const isBusyRule = togglingId === r.id
+                return (
+                  <div key={r.id} className={isActive ? `${css.ruleCard} ${css.ruleCardActive}` : css.ruleCard}>
+                    <div className={css.ruleHead}>
+                      <span className={css.ruleTitle}>{r.title}</span>
+                      <span className={`${css.ruleBadge} ${isActive ? css.ruleBadgeActive : isExported ? css.ruleBadgeExported : ''}`}>
+                        {isActive ? '已启用' : isExported ? '已导出' : '待确认'}
+                      </span>
+                    </div>
+                    <div className={css.ruleDetail}>{r.detail}</div>
+                    <div className={css.ruleFoot}>
+                      <span className={css.ruleEvidence} title={r.evidence}>依据：{r.evidence}</span>
+                      <button
+                        type="button"
+                        disabled={isBusyRule}
+                        onClick={() => void toggle(r)}
+                        className={`${css.ruleToggleBtn} ${isActive ? css.ruleToggleBtnDanger : ''}`}
+                      >
+                        {isBusyRule ? '处理中…' : isActive ? '停用' : '启用规则'}
+                      </button>
+                    </div>
                   </div>
-                  <div style={{ fontSize: 12, color: '#a9b2c1', marginTop: 6, lineHeight: 1.7 }}>{r.detail}</div>
-                  <div style={{ display: 'flex', alignItems: 'center', gap: 8, marginTop: 8, flexWrap: 'wrap' }}>
-                    <span style={{ fontSize: 11, color: '#5c6675', flex: '1 1 auto', minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>依据 {r.evidence}</span>
-                    <button type="button" onClick={() => void toggle(r)} style={{ padding: '3px 10px', borderRadius: 8, border: '1px solid #2a3340', background: '#1a2029', color: r.status === 'active' ? '#ff7b72' : '#f5c542', fontSize: 11, cursor: 'pointer', whiteSpace: 'nowrap' }}>
-                      {r.status === 'active' ? '停用' : '写进规则'}
-                    </button>
-                  </div>
-                </div>
-              ))}
+                )
+              })}
             </div>
-          ) : <div style={{ color: '#8c95a4', fontSize: 12, marginTop: 10, lineHeight: 1.7 }}>还没有规则。点上方「从数据提炼规则」，会基于这 {totals?.works ?? 0} 条作品生成建议。</div>}
+          ) : (
+            <div className={css.emptyText}>
+              还没有提炼出规则。点击上方「从数据提炼规则」，系统会基于当前 {totals?.works ?? 0} 条作品的表现生成可执行建议。
+            </div>
+          )}
         </section>
       </div>
 
       {/* 作品明细 */}
-      <section style={CARD} aria-label="作品明细">
-        <div style={{ display: 'flex', alignItems: 'flex-start', justifyContent: 'space-between', gap: 12, flexWrap: 'wrap' }}>
+      <section className={css.card} aria-label="作品明细">
+        <div className={css.cardHead}>
           <div>
-            <div style={CARD_TITLE}>作品明细</div>
-            <div style={{ fontSize: 11, color: '#8c95a4', marginTop: 3 }}>
+            <div className={css.cardTitle}>作品明细</div>
+            <div className={css.cardSub} style={{ marginTop: 2 }}>
               {workRows.length} 条 · 总播放 {fmt(totals?.views ?? 0)} · 总互动 {fmt(totals?.engagement ?? 0)}
               {totals && totals.views > 0 ? ` · 互动率 ${((totals.engagement / totals.views) * 100).toFixed(1)}%` : ''}
             </div>
           </div>
-          <div style={{ display: 'flex', gap: 6 }}>
+          <div className={css.segGroup} role="group" aria-label="作品排序">
             {([['time', '按时间'], ['views', '按播放'], ['engagement', '按互动']] as const).map(([key, label]) => (
-              <button key={key} type="button" onClick={() => setWorkSort(key)} style={{
-                padding: '4px 10px',
-                borderRadius: 999,
-                fontSize: 11,
-                cursor: 'pointer',
-                border: workSort === key ? '1px solid #f5c542' : '1px solid #2a3340',
-                background: workSort === key ? '#3a3115' : '#171d27',
-                color: workSort === key ? '#f5c542' : '#a9b2c1',
-              }}>{label}</button>
+              <button
+                key={key}
+                type="button"
+                onClick={() => setWorkSort(key)}
+                className={workSort === key ? `${css.segBtn} ${css.segBtnOn}` : css.segBtn}
+              >
+                {label}
+              </button>
             ))}
           </div>
         </div>
+
         {workRows.length ? (
           <>
-            <div style={{ marginTop: 6 }}>
-              {visibleWorks.map((w, idx) => (
-                <div key={w.id} style={{ display: 'flex', alignItems: 'center', gap: 12, padding: '9px 2px', borderTop: idx ? '1px solid #212936' : '1px solid #232b37' }}>
-                  <div style={{ width: 40, height: 54, borderRadius: 4, overflow: 'hidden', background: '#242c38', flex: 'none' }}>
-                    {w.cover ? <img src={w.cover} alt="" loading="lazy" referrerPolicy="no-referrer" style={{ width: '100%', height: '100%', objectFit: 'cover', display: 'block' }} /> : null}
+            <div className={css.workList}>
+              {visibleWorks.map(w => (
+                <div key={w.id} className={css.workRow}>
+                  <div className={css.workThumb}>
+                    {w.cover ? <img src={w.cover} alt="" loading="lazy" referrerPolicy="no-referrer" /> : null}
                   </div>
-                  <div style={{ minWidth: 0, flex: '1 1 auto', paddingRight: 6 }}>
-                    <div style={{ fontSize: 13, color: '#e8ecf2', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }} title={w.title}>{w.title || '（无标题）'}</div>
-                    <div style={{ fontSize: 11, color: '#7c8696', marginTop: 3 }}>{w.day} · {String(w.hour).padStart(2, '0')}:00</div>
+                  <div className={css.workInfo}>
+                    <div className={css.workTitle} title={w.title}>{w.title || '（无标题）'}</div>
+                    <div className={css.workDate}>{w.day} · {String(w.hour).padStart(2, '0')}:00</div>
                   </div>
-                  <div style={{ display: 'flex', gap: 10, flex: 'none' }}>
+                  <div className={css.workMetrics}>
                     {([
                       ['播放', w.views === null ? '—' : fmt(w.views)],
                       ['赞', fmt(w.likes)],
@@ -552,78 +586,90 @@ export function DigitalHumanRetroReview({ spaceId, companyName, onPickCompany }:
                       ['转', fmt(w.shares)],
                       ['藏', fmt(w.saves)],
                     ] as const).map(([label, value]) => (
-                      <div key={label} style={{ width: 36, textAlign: 'right' }}>
-                        <div style={{ fontSize: 13, color: '#d5dae4', fontVariantNumeric: 'tabular-nums' }}>{value}</div>
-                        <div style={{ fontSize: 10, color: '#7c8696', marginTop: 1 }}>{label}</div>
+                      <div key={label} className={css.workMetricCell}>
+                        <div className={css.workMetricVal}>{value}</div>
+                        <div className={css.workMetricLabel}>{label}</div>
                       </div>
                     ))}
                   </div>
-                  <div style={{ width: 50, textAlign: 'right', flex: 'none' }}>
-                    <div style={{ fontSize: 13, color: '#f5c542', fontWeight: 600, fontVariantNumeric: 'tabular-nums' }}>{fmt(w.engagement)}</div>
-                    <div style={{ fontSize: 10, color: '#7c8696', marginTop: 1 }}>互动</div>
+                  <div className={css.workEngageCell}>
+                    <div className={css.workEngageVal}>{fmt(w.engagement)}</div>
+                    <div className={css.workMetricLabel}>互动</div>
                   </div>
-                  <div style={{ width: 32, textAlign: 'right', flex: 'none' }}>
-                    {w.url ? <a href={w.url} target="_blank" rel="noreferrer" style={{ fontSize: 11, color: '#7c8696', textDecoration: 'none' }}>看 ↗</a> : null}
-                  </div>
+                  {w.url ? (
+                    <a href={w.url} target="_blank" rel="noreferrer" className={css.workLink}>
+                      查看 ↗
+                    </a>
+                  ) : (
+                    <span className={css.workLink} />
+                  )}
                 </div>
               ))}
             </div>
             {workRows.length > WORK_PAGE ? (
-              <button type="button" onClick={() => setWorkOpen(v => !v)} style={{ marginTop: 10, width: '100%', padding: '7px 0', borderRadius: 8, border: '1px solid #2a3340', background: '#1a2029', color: '#a9b2c1', fontSize: 12, cursor: 'pointer' }}>
-                {workOpen ? '收起，只看最近 12 条' : `展开全部 ${workRows.length} 条`}
+              <button type="button" onClick={() => setWorkOpen(v => !v)} className={css.expandBtn}>
+                {workOpen ? '收起，仅看前 12 条' : `展开全部 ${workRows.length} 条`}
               </button>
             ) : null}
           </>
         ) : (
-          <div style={{ color: '#8c95a4', fontSize: 12, marginTop: 10 }}>还没有作品数据：先到账号页点一次「刷新监控」同步这个账号的作品。</div>
+          <div className={css.emptyText}>还没有作品数据：先到「账号」页点击一次「刷新监控」同步这个账号的作品。</div>
         )}
       </section>
 
       {/* 时段 / 选题 / 热词 */}
-      <div style={{ display: 'grid', gridTemplateColumns: narrow ? '1fr' : 'repeat(3, 1fr)', gap: 12, alignItems: 'start' }}>
-        <section style={CARD} aria-label="发布时间分布">
-          <div style={CARD_TITLE}>发布时间 · 均互动</div>
+      <div className={css.bottomGrid}>
+        <section className={css.card} aria-label="发布时段分布">
+          <div className={css.cardTitle}>发布时段 · 均互动</div>
           {insights?.hourBuckets.length ? insights.hourBuckets.slice(0, 10).map(h => {
             const max = Math.max(1, ...insights.hourBuckets.map(x => x.avgEngagement))
             return (
-              <div key={h.key} style={{ marginTop: 8 }}>
-                <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: 12, color: '#d5dae4' }}>
+              <div key={h.key} className={css.barRow}>
+                <div className={css.barMeta}>
                   <span>{h.key} · {h.works} 条</span>
-                  <span style={{ color: '#f5c542' }}>{fmt(h.avgEngagement)}</span>
+                  <span className={css.barVal}>{fmt(h.avgEngagement)}</span>
                 </div>
-                <div style={{ height: 5, borderRadius: 999, background: '#242c38', marginTop: 3, overflow: 'hidden' }}>
-                  <i style={{ display: 'block', height: '100%', width: `${Math.max(2, (h.avgEngagement / max) * 100)}%`, background: '#f5c542', borderRadius: 999 }} />
+                <div className={css.barTrack}>
+                  <i className={css.barFill} style={{ width: `${Math.max(2, (h.avgEngagement / max) * 100)}%` }} />
                 </div>
               </div>
             )
-          }) : <div style={{ color: '#8c95a4', fontSize: 12, marginTop: 8 }}>暂无数据。</div>}
+          }) : <div className={css.emptyText}>暂无时段分布数据。</div>}
         </section>
 
-        <section style={CARD} aria-label="选题方向">
-          <div style={CARD_TITLE}>选题方向 · 标题高频词</div>
-          {insights?.topicBuckets.length ? insights.topicBuckets.slice(0, 10).map(t => (
-            <div key={t.key} style={{ display: 'flex', justifyContent: 'space-between', marginTop: 8, fontSize: 12, color: '#d5dae4' }}>
-              <span>「{t.key}」· {t.works} 条</span>
-              <span style={{ color: '#7c8696' }}>均 {fmt(t.avgEngagement)}</span>
+        <section className={css.card} aria-label="选题方向">
+          <div className={css.cardTitle}>选题方向 · 标题高频词</div>
+          {insights?.topicBuckets.length ? (
+            <div className={css.wordList}>
+              {insights.topicBuckets.slice(0, 10).map(t => (
+                <div key={t.key} className={css.wordRow}>
+                  <span>「{t.key}」· {t.works} 条</span>
+                  <span className={css.wordMeta}>均互动 {fmt(t.avgEngagement)}</span>
+                </div>
+              ))}
             </div>
-          )) : <div style={{ color: '#8c95a4', fontSize: 12, marginTop: 8 }}>标题样本不足，暂无话题方向。</div>}
-          <div style={{ fontSize: 11, color: '#5c6675', marginTop: 10 }}>来自作品标题的 2-gram 高频词，仅供选题参考。</div>
+          ) : <div className={css.emptyText}>标题样本不足，暂无高频选题方向。</div>}
+          <div className={css.cardFootHint}>提取自已发布作品标题的高频词，供后续选题参考。</div>
         </section>
 
-        <section style={CARD} aria-label="评论区热词">
-          <div style={{ ...CARD_TITLE, lineHeight: 1.5 }}>评论区热词 · 来自搜索样本（非本账号评论）</div>
-          {insights?.commentWords.length ? insights.commentWords.slice(0, 10).map(w => (
-            <div key={w.word} style={{ display: 'flex', justifyContent: 'space-between', marginTop: 8, fontSize: 12, color: '#d5dae4' }}>
-              <span>「{w.word}」</span>
-              <span style={{ color: '#7c8696' }}>{w.count} 次 · {w.docs} 条评论</span>
+        <section className={css.card} aria-label="评论区热词">
+          <div className={css.cardTitle}>评论区热词 · 行业对标参考</div>
+          {insights?.commentWords.length ? (
+            <div className={css.wordList}>
+              {insights.commentWords.slice(0, 10).map(w => (
+                <div key={w.word} className={css.wordRow}>
+                  <span>「{w.word}」</span>
+                  <span className={css.wordMeta}>{w.count} 次 · {w.docs} 条评论</span>
+                </div>
+              ))}
             </div>
-          )) : <div style={{ color: '#8c95a4', fontSize: 12, marginTop: 8 }}>评论数据不足（需词频 ≥3 且出现在 ≥2 条评论）。</div>}
+          ) : <div className={css.emptyText}>评论样本不足（需词频 ≥3 且出现在 ≥2 条评论）。</div>}
         </section>
       </div>
 
-      <div style={{ fontSize: 11, color: '#5c6675', padding: '2px 4px', lineHeight: 1.8 }}>
-        计算方式与 dsh-media-desk 一致：互动 = 赞 + 评 + 转 + 藏；互动率只统计有播放的记录；平台分布按播放降序，读不到播放时整体改按互动。作品与播放数据来自本机授权账号的创作者中心列表，复盘样本来自本机 MediaCrawler。
-      </div>
+      <footer className={css.footnote}>
+        数据口径：互动 = 赞 + 评 + 转 + 藏；互动率仅统计包含播放量的作品；平台分布优先按播放量排序，缺少播放数据时按互动量排序。
+      </footer>
     </div>
   )
 }

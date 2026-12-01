@@ -1497,8 +1497,8 @@ export async function runPlatformKeywordSearch(input: {
       }
       task.status = 'failed'
       task.code = 'no_search_hits'
-      task.error = '未得到关键词搜索结果（非热榜；空结果不当成功）'
-      task.nextStep = '确认关键词有效且当前 browserMode 下会话可搜；勿把赞评排序当热榜。'
+      task.error = '本次未获取到相关热门内容（可能是当前平台尚未完成扫码登录或触发了验证）'
+      task.nextStep = '请在弹出窗口确认已登录该平台后重试，或换一个更简短的行业词 / 切换到小红书试试。'
       task.loginPhase = 'failed'
       task.detail = classified.detail || sanitizeCliLog(logBlob)
       task.updatedAt = Date.now()

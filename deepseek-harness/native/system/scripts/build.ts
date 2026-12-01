@@ -56,6 +56,11 @@ for (const name of readdirSync(join(root, 'packages')).sort()) {
       flags = ['-std=c11', '-Os', '-Wall', '-Wextra', '-Werror', '-static', '-s']
     } else if (binary.kind === 'node-api' && binary.tool === 'flock' && binary.napi === 8) {
       if (!existsSync(join(headers, 'node_api.h'))) {
+        if (existsSync(output)) {
+          console.log(`build: reusing existing ${basename(dir)}/${binary.path} (Node-API headers unavailable at ${headers})`)
+          built++
+          continue
+        }
         throw new Error(`build: Node-API headers missing at ${headers}; use a Node installation with development headers`)
       }
       compiler = process.platform === 'linux' && binary.libc === 'musl' ? 'musl-gcc' : 'cc'

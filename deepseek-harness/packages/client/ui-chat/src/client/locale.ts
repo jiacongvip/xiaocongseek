@@ -181,7 +181,7 @@ export const zh = {
   'message.failure.accountSignedOut': '任务已因退出小葱登录而停止。',
   'message.failure.interrupted': 'DSH 进程在本轮完成前退出（例如被强制结束、崩溃或关闭超时），重新启动后本轮已中止。未完成的工具调用结果未知。',
   'message.failure.accountSignInRequired': '请先登录小葱，并确认请求地址支持账号认证。',
-  'message.failure.quota': '当前请求的额度已用尽',
+  'message.failure.quota': '账户余额不足，请充值后继续',
   'message.turnError': '本轮运行失败',
   'message.maxTokens': '已达到输出 token 上限',
   'message.maxTokens.hint': '回答被截断，已有输出保留在对话中。发送“继续”可让模型接着输出。',

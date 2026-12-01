@@ -14,36 +14,69 @@ PLATFORM_CONFIGS = {
         #平台图片发布URL
         "creator_image_url": "https://creator.xiaohongshu.com/publish/publish?from=homepage&target=image&openFilePicker=true",
         "selectors": {
-            #上传按钮选择器
-            "upload_button": ['input.upload-input[type="file"]'],
+            #上传按钮与文件输入选择器（兼容视频/图文新版创作者中心）
+            "file_input": [
+                'input.upload-input[type="file"]',
+                'input[type="file"][accept*="video"]',
+                'input[type="file"][accept*="image"]',
+                'input[type="file"]'
+            ],
+            "upload_button": [
+                'input.upload-input[type="file"]',
+                'input[type="file"][accept*="video"]',
+                'input[type="file"][accept*="image"]',
+                'input[type="file"]'
+            ],
             "direct_file_input": [
                 'input.upload-input[type="file"]',
-                'input[type="file"][accept*="image/"]'
+                'input[type="file"][accept*="image/"]',
+                'input[type="file"][accept*="video/"]',
+                'input[type="file"]'
             ],
-            #发布按钮选择器
-            "publish_button": ['div.d-button-content span.d-text:has-text("发布")'],
-            #标题编辑器选择器
+            #发布按钮选择器（兼容新版 d-button 与 publishBtn）
+            "publish_button": [
+                'button.publishBtn',
+                'button.d-button:has-text("发布")',
+                'div.d-button-content span.d-text:has-text("发布")',
+                'button:has-text("发布笔记")',
+                'button:has-text("发布")'
+            ],
+            #标题编辑器选择器（小红书标题上限 20 字）
             "title_editor": [
                 'input.d-text[type="text"][placeholder*="填写标题"]',
-                '[contenteditable="true"][role="textbox"][data-lexical-editor="true"]',
-                '[aria-placeholder*="分享你的新鲜事"][contenteditable="true"]',
-                '[aria-label="Add a description"]',
-                '[aria-label="Write something..."]'
+                'input[placeholder*="填写标题"]',
+                'input[placeholder*="输入标题"]',
+                'input[placeholder*="标题"]',
+                '.titleInput input[type="text"]'
             ],
-            #正文编辑器输入框选择器
+            #正文编辑器输入框选择器（兼容 tiptap / ProseMirror / Quill）
             "textbox_selectors": [
-                'div.tiptap.ProseMirror[contenteditable="true"][role="textbox"]'
+                'div.tiptap.ProseMirror[contenteditable="true"][role="textbox"]',
+                'div.ProseMirror[contenteditable="true"]',
+                'div.ql-editor[contenteditable="true"]',
+                '#post-textarea',
+                'div[contenteditable="true"][data-placeholder*="正文"]',
+                'div[contenteditable="true"][data-placeholder*="描述"]',
+                'div[contenteditable="true"][role="textbox"]'
             ],
             #封面按钮选择器
-            "thumbnail_button": ["//span[contains(text(), 'Add')]", "//span[contains(text(), '添加')]"],
+            "thumbnail_button": [
+                "//span[contains(text(), '修改封面')]",
+                "//span[contains(text(), '更换封面')]",
+                "//span[contains(text(), '添加封面')]",
+                "//span[contains(text(), '添加')]"
+            ],
             #封面确认按钮选择器
-            "thumbnail_finish": ['button.cheetah-btn.cheetah-btn-primary.cheetah-btn-solid:has-text("确定")'],
+            "thumbnail_finish": [
+                'button:has-text("确定")',
+                'button.cheetah-btn.cheetah-btn-primary.cheetah-btn-solid:has-text("确定")'
+            ],
             #定时按钮选择器
-            "schedule_button": ["//span[text()='Schedule']", "//span[text()='定时']"],
+            "schedule_button": ["//span[text()='定时发布']", "//span[text()='定时']"],
             #日期输入选择器
-            "date_input": '[aria-label="Date"]',
+            "date_input": 'input[placeholder*="日期"], [aria-label="Date"]',
             #时间输入选择器
-            "time_input": '[aria-label="Time"]',
+            "time_input": 'input[placeholder*="时间"], [aria-label="Time"]',
         },
         "features": {
             # 平台功能支持

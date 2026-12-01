@@ -19,63 +19,63 @@ export const MEDIA_DESK_CSS = String.raw`
 .md-root .md-pill,
 .md-root .md-dockbar,
 .md-root .md-chat-toggle { backdrop-filter: none; }
-.md-root .md-pill { background: #ffffffb8; }
+.md-root .md-pill { background: var(--glass); }
 
-/* 排期小日历：替代系统 datetime-local 的灰框弹层，配色和成稿页同一套 */
+/* 排期小日历：替代系统 datetime-local 的灰框弹层，配色和成稿页同一套，全面适配亮暗双主题 */
 .md-root .md-slot { position: relative; }
 .md-root .md-cal {
   position: absolute; top: calc(100% + 8px); left: 0; z-index: 60;
   width: min(292px, calc(100vw - 16px)); padding: 8px 10px 10px; border-radius: 15px;
-  background: #fff; border: 1px solid rgba(17, 17, 19, .1);
-  box-shadow: 0 24px 64px rgba(17, 17, 19, .18), 0 1px 2px rgba(17, 17, 19, .06);
+  background: var(--card); border: 1px solid var(--line);
+  box-shadow: var(--dsw-elevation-prominent);
 }
 @keyframes md-cal-in {
   from { opacity: 0; transform: translateY(-4px) scale(.985); }
   to { opacity: 1; transform: none; }
 }
 .md-root .md-cal-head { display: flex; align-items: center; gap: 2px; margin-bottom: 4px; white-space: nowrap; }
-.md-root .md-cal-head b { flex: 1; text-align: center; margin: 0 2px; font-size: 13px; font-weight: 600; letter-spacing: -.01em; color: #17181c; }
-.md-root .md-cal-nav { display: grid; place-items: center; width: 24px; height: 24px; border: 0; border-radius: 8px; background: transparent; color: #43464c; cursor: pointer; }
-.md-root .md-cal-nav:hover { background: #f3f4f6; }
-.md-root .md-cal-text { padding: 4px 6px; border: 0; border-radius: 8px; background: transparent; color: #7d828a; font-size: 12px; cursor: pointer; }
-.md-root .md-cal-text:hover { background: #f3f4f6; color: #17181c; }
+.md-root .md-cal-head b { flex: 1; text-align: center; margin: 0 2px; font-size: 13px; font-weight: 600; letter-spacing: -.01em; color: var(--ink); }
+.md-root .md-cal-nav { display: grid; place-items: center; width: 24px; height: 24px; border: 0; border-radius: 8px; background: transparent; color: var(--ink2); cursor: pointer; }
+.md-root .md-cal-nav:hover { background: var(--hover); }
+.md-root .md-cal-text { padding: 4px 6px; border: 0; border-radius: 8px; background: transparent; color: var(--ink3); font-size: 12px; cursor: pointer; }
+.md-root .md-cal-text:hover { background: var(--hover); color: var(--ink); }
 .md-root .md-cal-week { display: grid; grid-template-columns: repeat(7, 1fr); margin-bottom: 2px; }
-.md-root .md-cal-week span { padding: 2px 0; text-align: center; font-size: 11px; color: #9aa0a6; }
+.md-root .md-cal-week span { padding: 2px 0; text-align: center; font-size: 11px; color: var(--ink4); }
 .md-root .md-cal-grid { display: grid; grid-template-columns: repeat(7, 1fr); gap: 1px; }
 .md-root .md-cal-day {
   height: 30px; border: 0; border-radius: 8px; background: transparent;
-  font-size: 12.5px; color: #17181c; cursor: pointer;
+  font-size: 12.5px; color: var(--ink); cursor: pointer;
   transition: background .12s ease, color .12s ease, transform .12s ease;
 }
-.md-root .md-cal-day:hover { background: #f1f2f4; }
-.md-root .md-cal-day.is-out { color: #c4c7cc; }
-.md-root .md-cal-day.is-today:not(.is-picked) { box-shadow: inset 0 0 0 1px rgba(17, 17, 19, .18); }
-.md-root .md-cal-day.is-picked { background: #17181c; color: #fff; font-weight: 600; transform: scale(1.02); }
+.md-root .md-cal-day:hover { background: var(--hover); }
+.md-root .md-cal-day.is-out { color: var(--ink4); opacity: .6; }
+.md-root .md-cal-day.is-today:not(.is-picked) { box-shadow: inset 0 0 0 1px var(--line-strong); }
+.md-root .md-cal-day.is-picked { background: var(--primary); color: var(--on-primary); font-weight: 600; transform: scale(1.02); }
 .md-root .md-cal-day:active { transform: scale(.94); }
-.md-root .md-cal-time { display: flex; flex-wrap: wrap; align-items: center; gap: 4px; margin-top: 8px; padding-top: 8px; border-top: 1px solid rgba(17, 17, 19, .06); }
-.md-root .md-cal-time > span { margin-right: 2px; font-size: 11px; color: #9aa0a6; }
-.md-root .md-cal-chip { flex: 0 0 auto; width: auto; padding: 4px 9px; border: 1px solid rgba(17, 17, 19, .1); border-radius: 999px; background: #fff; font-size: 11.5px; color: #43464c; cursor: pointer; transition: background .12s ease, color .12s ease, border-color .12s ease; }
-.md-root .md-cal-chip:hover { background: #f3f4f6; }
-.md-root .md-cal-chip.is-picked { border-color: #17181c; background: #17181c; color: #fff; }
-.md-root .md-cal-exact { display: flex; align-items: center; gap: 6px; flex-basis: 100%; margin-left: 0; margin-top: 4px; font-size: 11px; color: #9aa0a6; font-variant-numeric: tabular-nums; }
-.md-root .md-cal-exact > span { color: #9aa0a6; }
-.md-root .md-cal-exact i { font-style: normal; color: #9aa0a6; }
+.md-root .md-cal-time { display: flex; flex-wrap: wrap; align-items: center; gap: 4px; margin-top: 8px; padding-top: 8px; border-top: 1px solid var(--line); }
+.md-root .md-cal-time > span { margin-right: 2px; font-size: 11px; color: var(--ink4); }
+.md-root .md-cal-chip { flex: 0 0 auto; width: auto; padding: 4px 9px; border: 1px solid var(--line); border-radius: 999px; background: var(--card); font-size: 11.5px; color: var(--ink2); cursor: pointer; transition: background .12s ease, color .12s ease, border-color .12s ease; }
+.md-root .md-cal-chip:hover { background: var(--hover); }
+.md-root .md-cal-chip.is-picked { border-color: var(--primary); background: var(--primary); color: var(--on-primary); }
+.md-root .md-cal-exact { display: flex; align-items: center; gap: 6px; flex-basis: 100%; margin-left: 0; margin-top: 4px; font-size: 11px; color: var(--ink4); font-variant-numeric: tabular-nums; }
+.md-root .md-cal-exact > span { color: var(--ink4); }
+.md-root .md-cal-exact i { font-style: normal; color: var(--ink4); }
 .md-root .md-cal-exact input {
-  width: 30px; height: 26px; padding: 0; border: 1px solid rgba(17, 17, 19, .1);
-  border-radius: 8px; background: #fff; text-align: center; font-size: 11.5px;
-  color: #17181c; outline: none; transition: border-color .12s ease, box-shadow .12s ease;
+  width: 30px; height: 26px; padding: 0; border: 1px solid var(--line-strong);
+  border-radius: 8px; background: var(--card); text-align: center; font-size: 11.5px;
+  color: var(--ink); outline: none; transition: border-color .12s ease, box-shadow .12s ease;
 }
-.md-root .md-cal-exact input:focus { border-color: #17181c; box-shadow: 0 0 0 3px rgba(17, 17, 19, .08); }
+.md-root .md-cal-exact input:focus { border-color: var(--primary); box-shadow: 0 0 0 3px color-mix(in srgb, var(--primary) 12%, transparent); }
 .md-root .md-cal-exact input::-webkit-outer-spin-button,
 .md-root .md-cal-exact input::-webkit-inner-spin-button { -webkit-appearance: none; margin: 0; }
 .md-root .md-cal-quick { display: flex; gap: 6px; margin-top: 6px; }
-.md-root .md-cal-quick button { flex: 1 1 0; min-width: 0; padding: 6px 0; border: 0; border-radius: 9px; background: #f5f6f8; font-size: 11.5px; color: #43464c; cursor: pointer; transition: background .12s ease; }
-.md-root .md-cal-quick button:hover { background: #eceef1; }
+.md-root .md-cal-quick button { flex: 1 1 0; min-width: 0; padding: 6px 0; border: 0; border-radius: 9px; background: var(--hover); font-size: 11.5px; color: var(--ink2); cursor: pointer; transition: background .12s ease; }
+.md-root .md-cal-quick button:hover { background: var(--active); }
 .md-root .md-cal-foot { display: flex; align-items: center; gap: 8px; margin-top: 10px; }
 .md-root .md-cal-ok { margin-left: auto; }
-.md-root .md-cal-ok { flex: 0 0 auto; width: auto; padding: 8px 14px; border: 0; border-radius: 999px; background: #17181c; font-size: 12.5px; color: #fff; cursor: pointer; transition: background .12s ease, transform .08s ease; }
+.md-root .md-cal-ok { flex: 0 0 auto; width: auto; padding: 8px 14px; border: 0; border-radius: 999px; background: var(--primary); font-size: 12.5px; color: var(--on-primary); cursor: pointer; transition: background .12s ease, transform .08s ease; }
 .md-root .md-cal-ok:active { transform: scale(.97); }
-.md-root .md-cal-ok:hover { background: #2b2d33; }
+.md-root .md-cal-ok:hover { background: var(--primary-hover); }
 
 /* 排期弹层挂到 body 上的一层壳：容器都有 overflow 裁切，弹层不能待在成稿卡里 */
 .md-root.md-cal-layer {
@@ -85,24 +85,31 @@ export const MEDIA_DESK_CSS = String.raw`
 }
 .md-root.md-cal-layer .md-cal { pointer-events: auto; }
 
-/* 本仓没有 --dsw-alias-* 语义色，这里按参考版浅色主题补一层同名映射，保证观感一致 */
+/* 优先继承宿主 --dsw-alias-* 语义色，并显式兼容 body[data-ds-dark-theme] 黑夜模式 */
 .md-root {
-  --dsw-alias-label-primary: #17181c;
-  --dsw-alias-label-secondary: #43464c;
-  --dsw-alias-label-tertiary: #7d828a;
-  --dsw-alias-label-caption: #9aa0a6;
-  --dsw-alias-label-primary-inverted: #ffffff;
-  --dsw-alias-button-primary-fill: #17181c;
-  --dsw-alias-button-primary-hover: #2b2d33;
-  --dsw-alias-border-l2: rgba(17, 17, 19, 0.1);
-  --dsw-alias-border-l4: rgba(17, 17, 19, 0.24);
-  --dsw-alias-interactive-bg-hover: #f3f4f6;
-  --dsw-alias-interactive-bg-active: #e9ebef;
-  --dsw-alias-bg-base: #ffffff;
-  --dsw-alias-bg-layer-2: #ffffff;
-  --dsw-alias-link: #2f6fed;
+  --ink: var(--dsw-alias-label-primary, #17181c);
+  --ink2: var(--dsw-alias-label-secondary, #43464c);
+  --ink3: var(--dsw-alias-label-tertiary, #7d828a);
+  --ink4: var(--dsw-alias-label-caption, #9aa0a6);
+  --on-primary: var(--dsw-alias-label-primary-foreground, #ffffff);
+  --primary: var(--dsw-alias-button-primary-fill, #17181c);
+  --primary-hover: var(--dsw-alias-button-primary-hover, #2b2d33);
+  --line: var(--dsw-alias-border-l2, rgba(17, 17, 19, 0.1));
+  --line-strong: var(--dsw-alias-border-l4, rgba(17, 17, 19, 0.24));
+  --hover: var(--dsw-alias-interactive-bg-hover-solid, #f3f4f6);
+  --active: var(--dsw-alias-interactive-bg-active, #e9ebef);
+  --bg: var(--dsw-alias-bg-base, #fbfbfb);
+  --card: var(--dsw-alias-bg-layer-2, #ffffff);
+  --accent: var(--dsw-alias-link, #2f6fed);
   --dsw-elevation-soft: 0 .5px 1px rgba(17, 17, 19, .04), 0 2px 10px rgba(17, 17, 19, .06);
   --dsw-elevation-prominent: 0 10px 34px rgba(17, 17, 19, .16);
+}
+body[data-ds-dark-theme] .md-root {
+  --on-primary: var(--dsw-alias-label-primary-foreground, #0f1115);
+  --primary: var(--dsw-alias-button-primary-fill, #f9fafb);
+  --primary-hover: var(--dsw-alias-button-primary-hover, #ebeef2);
+  --dsw-elevation-soft: 0 .5px 1px rgba(0, 0, 0, .28), 0 2px 10px rgba(0, 0, 0, .22);
+  --dsw-elevation-prominent: 0 10px 34px rgba(0, 0, 0, .48);
 }
 /* 所有颜色走 DSH 语义 token，明暗主题由宿主负责。圆角遵循 DSH 统一圆角规范。 */
 .md-root {
@@ -483,7 +490,7 @@ button.md-stamp:not(:disabled):hover { transform: scale(1.08) rotate(-2deg); }
 @keyframes md-shimmer-bg { to { background-position: -220% 0; } }
 .md-plate img { display: block; width: 100%; height: 100%; object-fit: cover; animation: md-develop .9s var(--ease) both; }
 @keyframes md-develop { from { opacity: 0; filter: blur(10px); transform: scale(1.03); } }
-.md-plate.is-paper { border-radius: var(--r-sm); background: #fff; box-shadow: 0 0 0 .5px #17171a40; }
+.md-plate.is-paper { border-radius: var(--r-sm); background: var(--card); box-shadow: 0 0 0 .5px var(--line-strong); }
 .md-plate.is-paper img { object-fit: cover; }
 .md-plate-mark { position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; font-family: var(--latin-serif); font-size: 26px; line-height: 1; color: color-mix(in srgb, var(--ink) 12%, transparent); }
 /* 还没生成的分镜格不用白纸，免得暗色界面里一片白 */
@@ -555,7 +562,7 @@ button.md-stamp:not(:disabled):hover { transform: scale(1.08) rotate(-2deg); }
 .md-viewer { position: absolute; inset: 0; z-index: 8; display: flex; align-items: center; justify-content: center; padding: 18px; background: color-mix(in srgb, var(--bg) 62%, transparent); backdrop-filter: blur(18px) saturate(140%); animation: md-fade .25s both; }
 .md-viewer-card { display: flex; flex-direction: column; width: 100%; max-width: 960px; max-height: 100%; overflow: hidden; border-radius: var(--r-panel); background: var(--card); box-shadow: var(--dsw-elevation-prominent); }
 .md-viewer-image { position: relative; flex: 1; min-height: 0; display: flex; align-items: center; justify-content: center; background: var(--hover); line-height: 0; overflow: hidden; }
-.md-viewer-image.is-paper { background: #fff; }
+.md-viewer-image.is-paper { background: var(--card); }
 .md-viewer-image img { display: block; max-width: 100%; max-height: calc(100cqh - 120px); object-fit: contain; animation: md-develop .5s var(--ease) both; }
 .md-viewer-busy { position: absolute; left: 12px; bottom: 12px; padding: 2px 10px; border-radius: var(--r-sm); background: var(--glass); backdrop-filter: blur(12px); font-size: 12px; line-height: 20px; }
 .md-viewer-card > footer { flex: none; display: flex; flex-wrap: wrap; align-items: center; gap: 4px 6px; padding: 10px 12px 10px 18px; }

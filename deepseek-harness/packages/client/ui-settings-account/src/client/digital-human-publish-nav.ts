@@ -1,5 +1,5 @@
 /** Pure helpers for the workbench side-nav Publish / Video-download entries. No network or storage. */
-export type SideNavItem = 'home' | 'companies' | 'publish' | 'video-download' | 'industry-hotboard'
+export type SideNavItem = 'home' | 'companies' | 'publish' | 'video-download' | 'industry-hotboard' | 'creator-watchlist'
 
 /** Company-scoped pages keep the Companies nav active; top-level Publish / Video-download are separate. */
 export function isSideNavOn(appPage: string, item: SideNavItem): boolean {
@@ -8,6 +8,7 @@ export function isSideNavOn(appPage: string, item: SideNavItem): boolean {
   if (item === 'publish') return appPage === 'publish' || appPage === 'publish-packs'
   if (item === 'video-download') return appPage === 'video-download'
   if (item === 'industry-hotboard') return appPage === 'industry-hotboard'
+  if (item === 'creator-watchlist') return appPage === 'creator-watchlist'
   return appPage === 'companies'
     || appPage === 'create'
     || appPage === 'works'

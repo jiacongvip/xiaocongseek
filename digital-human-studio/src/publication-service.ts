@@ -47,7 +47,7 @@ export function cleanPlatformCopy(text: string, platform: string): string {
   return t
 }
 
-/** 标题：单行、去标记、抖音上限 30 字。 */
+/** 标题：单行、去标记；抖音上限 30 字，小红书上限 20 字，视频号上限 16 字。 */
 export function cleanPlatformTitle(text: string, platform: string): string {
   const one = cleanPlatformCopy(text, platform).replace(/\n+/g, ' ').trim()
   if (platform === 'tencent' || platform === '视频号' || platform === 'shipinhao') {
@@ -58,18 +58,24 @@ export function cleanPlatformTitle(text: string, platform: string): string {
       .trim()
     return cleaned.length > 16 ? cleaned.slice(0, 16).trim() : cleaned
   }
+  if (platform === 'xiaohongshu' || platform === '小红书' || platform === 'xhs') {
+    return one.length > 20 ? one.slice(0, 20).trim() : one
+  }
   const limit = platform === 'douyin' ? 30 : 80
   return one.length > limit ? one.slice(0, limit) : one
 }
 
-/** 标签：统一成 #标签 形式，去掉已有井号和空白。 */
-export function cleanPlatformTopics(text: string): string {
-  return String(text || '')
+/** 标签：统一成 #标签 形式，去掉已有井号和空白；小红书最多保留 8 个防限流。 */
+export function cleanPlatformTopics(text: string, platform?: string): string {
+  const list = String(text || '')
     .split(/[\s,，#]+/)
     .map(x => x.trim())
     .filter(Boolean)
-    .map(x => `#${x}`)
-    .join(' ')
+  const uniq = Array.from(new Set(list))
+  const capped = (platform === 'xiaohongshu' || platform === '小红书' || platform === 'xhs')
+    ? uniq.slice(0, 8)
+    : uniq
+  return capped.map(x => `#${x}`).join(' ')
 }
 
 
@@ -94,7 +100,7 @@ async function buildSnapshot(space:string,packId:unknown,packRevision:unknown,bi
  try{const cover=packDownload(space,p.id,'cover');if(!('path' in cover) || !cover.path)throw new Error();coverHash=await mediaHash(cover.path)}catch{blockers.push('本地封面不可用；不自动获取外链')}
  revision(getPack(space,p.id).revision,p.revision);revision(binding(space,b.id).revision,b.revision)
  if(!packView(space,getPack(space,p.id)).checked)throw new Error('准备期间资源或检查状态变化，请重新检查')
- const snapshot:Snapshot={credentialRef:b.credentialRef || '',spaceId:space,packId:p.id,packRevision:p.revision,bindingId:b.id,bindingRevision:b.revision,platform:b.platform,accountLabel:b.label,accountUid:b.accountUid,title:cleanPlatformTitle(p.title,b.platform),body:(b.platform==='douyin'?ensureTitleInBody(cleanPlatformTitle(p.title,b.platform),cleanPlatformCopy(p.body,b.platform)):cleanPlatformCopy(p.body,b.platform)),topics:cleanPlatformTopics(p.topics),coverRef:p.coverRef,historyId:view.planHistoryId,scheduledAt:view.planScheduledAt,videoHash,coverHash}
+ const snapshot:Snapshot={credentialRef:b.credentialRef || '',spaceId:space,packId:p.id,packRevision:p.revision,bindingId:b.id,bindingRevision:b.revision,platform:b.platform,accountLabel:b.label,accountUid:b.accountUid,title:cleanPlatformTitle(p.title,b.platform),body:(b.platform==='douyin'?ensureTitleInBody(cleanPlatformTitle(p.title,b.platform),cleanPlatformCopy(p.body,b.platform)):cleanPlatformCopy(p.body,b.platform)),topics:cleanPlatformTopics(p.topics,b.platform),coverRef:p.coverRef,historyId:view.planHistoryId,scheduledAt:view.planScheduledAt,videoHash,coverHash}
  return {snapshot,blockers}
 }
 function taskView(space:string,t:Task){let snapshotValid=false;try{const p=getPack(space,t.snapshot.packId),b=binding(space,t.snapshot.bindingId);snapshotValid=p.revision===t.snapshot.packRevision && b.revision===t.snapshot.bindingRevision && b.enabled && packView(space,p).checked}catch{}return {...t,snapshotValid,blockers:[...publicationRuntimeStatus().reasons,...(!t.snapshot.videoHash?['本地视频不可用']:[]),...(!t.snapshot.coverHash?['本地封面不可用']:[]),...(!snapshotValid?['发布包、账号或检查状态已变化，此快照失效；须重新检查并准备']:[])]}}

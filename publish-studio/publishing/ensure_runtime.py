@@ -119,11 +119,53 @@ def pick_bootstrap_python() -> str:
 
 def run(cmd, env=None, stage="exec"):
     log(stage, " ".join(cmd))
-    p = subprocess.run(cmd, env=env, text=True, capture_output=True)
-    if p.returncode != 0:
-        err = (p.stderr or p.stdout or "").strip()[-800:]
-        raise RuntimeError(f"命令失败({p.returncode}): {err}")
-    return p
+    p = subprocess.Popen(
+        cmd,
+        env=env,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.STDOUT,
+        bufsize=0,
+    )
+    tail: list[str] = []
+    buf = bytearray()
+    last_emit = 0.0
+    assert p.stdout is not None
+    while True:
+        chunk = p.stdout.read(256)
+        if not chunk:
+            break
+        buf.extend(chunk)
+        while b"\n" in buf or b"\r" in buf:
+            idx_n = buf.find(b"\n")
+            idx_r = buf.find(b"\r")
+            if idx_n == -1:
+                idx = idx_r
+            elif idx_r == -1:
+                idx = idx_n
+            else:
+                idx = min(idx_n, idx_r)
+            raw = bytes(buf[:idx])
+            del buf[: idx + 1]
+            line = raw.decode("utf-8", errors="replace").strip()
+            if not line:
+                continue
+            tail.append(line)
+            if len(tail) > 80:
+                tail = tail[-80:]
+            now = time.monotonic()
+            if "%" in line or now - last_emit >= 0.25:
+                print(f"[publish-studio-runtime][{stage}] {line}", flush=True)
+                last_emit = now
+    if buf:
+        line = buf.decode("utf-8", errors="replace").strip()
+        if line:
+            tail.append(line)
+            print(f"[publish-studio-runtime][{stage}] {line}", flush=True)
+    rc = p.wait()
+    if rc != 0:
+        err = "\n".join(tail)[-800:]
+        raise RuntimeError(f"命令失败({rc}): {err}")
+    return rc
 
 
 def probe(python: Path, browsers: Path) -> None:

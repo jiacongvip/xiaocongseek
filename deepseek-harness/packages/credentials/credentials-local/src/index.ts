@@ -447,7 +447,11 @@ function mutableDocument(text: string | undefined): Document {
 function renderRef(text: string | undefined, ref: CredentialRef, value: string | undefined): string {
   const document = mutableDocument(text)
   if (value === undefined) deleteSectionEntry(document, 'refs', ref)
-  else document.setIn(['refs', ref], value)
+  else {
+    document.setIn(['refs', ref], value)
+    const refsNode: unknown = document.get('refs', true)
+    if (isMap(refsNode)) refsNode.flow = false
+  }
   return document.toString()
 }
 

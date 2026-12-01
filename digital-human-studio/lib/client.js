@@ -1290,6 +1290,8 @@ window.__ModuleLoader__.load({
       const [busy, setBusy] = useState('')
       const [msg, setMsg] = useState('')
       const [loading, setLoading] = useState(false)
+      const [progressMap, setProgressMap] = useState({})
+      const [nowTick, setNowTick] = useState(() => Date.now())
 
       const refresh = async () => {
         setLoading(true)
@@ -1306,11 +1308,36 @@ window.__ModuleLoader__.load({
           setLoading(false)
         }
       }
-      useEffect(() => { refresh() }, [])
+      const pollProgress = async () => {
+        try {
+          const { data: d } = await api('/digital-human-studio/setup/progress')
+          if (d && d.success && d.jobs) {
+            setProgressMap(d.jobs)
+            setNowTick(Date.now())
+          }
+        } catch { /* ignore transient poll errors */ }
+      }
+      useEffect(() => {
+        refresh()
+        pollProgress()
+      }, [])
+
+      const hasRunningJob = !!busy || Object.values(progressMap).some((j) => j && j.running)
+      useEffect(() => {
+        if (!hasRunningJob) return
+        const timer = setInterval(() => {
+          void pollProgress()
+        }, 800)
+        return () => clearInterval(timer)
+      }, [hasRunningJob])
 
       const install = async (key) => {
         setBusy(key)
         setMsg('')
+        setProgressMap((prev) => ({
+          ...prev,
+          [key]: { key, running: true, percent: 3, kind: 'install', stage: '正在启动安装…', detail: '', startedAt: Date.now(), updatedAt: Date.now() },
+        }))
         try {
           const { data: d } = await api('/digital-human-studio/setup/install', {
             method: 'POST', body: JSON.stringify({ key }),
@@ -1321,6 +1348,7 @@ window.__ModuleLoader__.load({
           setMsg('安装失败：' + ((e && e.message) || e))
         } finally {
           setBusy('')
+          await pollProgress()
           await refresh()
         }
       }
@@ -1330,6 +1358,13 @@ window.__ModuleLoader__.load({
       const blocking = (data && data.blockingMissing) || []
       const okCount = (data && data.okCount) || 0
       const total = (data && data.total) || items.length
+
+      const fmtElapsed = (startedAt) => {
+        if (!startedAt) return ''
+        const sec = Math.max(0, Math.floor((nowTick - startedAt) / 1000))
+        if (sec < 60) return `${sec}s`
+        return `${Math.floor(sec / 60)}分${sec % 60}秒`
+      }
 
       const btn = (label, onClick, opts) => h('button', {
         type: 'button', onClick, disabled: !!(opts && opts.disabled),
@@ -1344,17 +1379,21 @@ window.__ModuleLoader__.load({
       }, label)
 
       const itemView = (it) => {
-        const color = it.ok ? '#3fb950' : (it.blocking ? '#f85149' : '#d29922')
-        const installing = busy === it.key
+        const prog = progressMap[it.key]
+        const installing = busy === it.key || !!(prog && prog.running)
+        const color = it.ok ? '#3fb950' : (installing ? '#22c55e' : (it.blocking ? '#f85149' : '#d29922'))
+        const pct = prog && typeof prog.percent === 'number' ? Math.max(0, Math.min(100, Math.round(prog.percent))) : null
+        const kindLabel = prog && prog.kind === 'download' ? '下载中' : (prog && prog.kind === 'verify' ? '校验中' : '安装中')
+        const elapsed = prog && prog.startedAt ? fmtElapsed(prog.startedAt) : ''
         return h('div', {
           key: it.key,
           style: {
             display: 'grid', gridTemplateColumns: '10px 1fr auto', gap: 12, alignItems: 'center',
-            background: C.bg1, border: `1px solid ${C.border}`, borderRadius: 10, padding: '11px 13px',
+            background: C.bg1, border: `1px solid ${installing ? 'rgba(34,197,94,0.45)' : C.border}`, borderRadius: 10, padding: '11px 13px',
           },
         },
-          h('div', { style: { width: 8, height: 8, borderRadius: 4, background: color } }),
-          h('div', { style: { minWidth: 0, display: 'grid', gap: 3 } },
+          h('div', { style: { width: 8, height: 8, borderRadius: 4, background: color, boxShadow: installing ? '0 0 0 3px rgba(34,197,94,0.22)' : 'none' } }),
+          h('div', { style: { minWidth: 0, display: 'grid', gap: 4 } },
             h('div', { style: { display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' } },
               h('div', { style: { fontSize: 12.5, fontWeight: 600, color: C.text } }, it.label),
               (!it.ok && it.blocking)
@@ -1362,10 +1401,43 @@ window.__ModuleLoader__.load({
                 : null,
               it.sizeHint ? h('span', { style: { fontSize: 10, color: C.text3 } }, it.sizeHint) : null),
             h('div', { style: { fontSize: 11, color: C.text3, lineHeight: 1.55 } }, it.detail),
-            (it.hint && !it.ok) ? h('div', { style: { fontSize: 10.5, color: '#d29922', lineHeight: 1.5 } }, it.hint) : null),
+            installing ? h('div', { style: { display: 'grid', gap: 5, marginTop: 3 } },
+              h('div', { style: { display: 'flex', alignItems: 'center', gap: 8, fontSize: 11 } },
+                h('span', {
+                  style: {
+                    fontSize: 10, fontWeight: 600, padding: '1px 6px', borderRadius: 999,
+                    background: prog && prog.kind === 'download' ? 'rgba(34,197,94,0.14)' : 'rgba(56,189,248,0.14)',
+                    color: prog && prog.kind === 'download' ? '#22c55e' : '#38bdf8',
+                  },
+                }, kindLabel),
+                h('span', { style: { color: C.text, fontWeight: 500, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', flex: 1 } },
+                  (prog && prog.stage) || '正在准备安装…'),
+                elapsed ? h('span', { style: { color: C.text3, fontSize: 10.5, fontVariantNumeric: 'tabular-nums' } }, `已用 ${elapsed}`) : null,
+                h('span', { style: { color: '#22c55e', fontWeight: 600, fontVariantNumeric: 'tabular-nums', minWidth: 34, textAlign: 'right' } },
+                  pct !== null ? `${pct}%` : '…')),
+              h('div', {
+                style: {
+                  height: 6, borderRadius: 999, overflow: 'hidden',
+                  background: C.bg2, border: `1px solid ${C.border}`,
+                },
+              },
+                h('div', {
+                  style: {
+                    height: '100%',
+                    width: pct !== null ? `${Math.max(4, pct)}%` : '38%',
+                    borderRadius: 999,
+                    background: prog && prog.kind === 'download' ? '#22c55e' : YS.accent,
+                    transition: 'width 0.28s ease',
+                  },
+                })),
+              (prog && prog.detail)
+                ? h('div', { style: { fontSize: 10.5, color: C.text3, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }, title: prog.detail }, prog.detail)
+                : null
+            ) : null,
+            (it.hint && !it.ok && !installing) ? h('div', { style: { fontSize: 10.5, color: '#d29922', lineHeight: 1.5 } }, it.hint) : null),
           h('div', null,
             installing
-              ? h('span', { style: { fontSize: 11, color: YS.accent } }, '安装中…')
+              ? h('span', { style: { fontSize: 11.5, fontWeight: 600, color: '#22c55e', fontVariantNumeric: 'tabular-nums' } }, pct !== null ? `${pct}%` : `${kindLabel}…`)
               : (it.ok
                 ? h('span', { style: { fontSize: 11, color: '#3fb950' } }, '已就绪')
                 : (it.action ? btn('安装', () => install(it.key), { primary: true, disabled: !!busy }) : null)))
@@ -1975,10 +2047,28 @@ window.__ModuleLoader__.load({
 
     function ConsoleBody() {
       const s = useConsoleState()
-      const [tab, setTab] = useState('projects')
+      const [tab, setTab] = useState(() => {
+        try {
+          if (sessionStorage.getItem('xcOpenSetupTab') === '1') {
+            sessionStorage.removeItem('xcOpenSetupTab')
+            return 'settings'
+          }
+        } catch {}
+        return 'projects'
+      })
       const [setupBlockingCount, setSetupBlockingCount] = useState(0)
       const [advSettingsOpen, setAdvSettingsOpen] = useState(false)
       const [capsOpen, setCapsOpen] = useState(false)
+
+      // 响应启动弹窗的「前往安装环境」事件，直接切到「设置与环境」页
+      useEffect(() => {
+        const onOpenSetup = () => {
+          try { sessionStorage.removeItem('xcOpenSetupTab') } catch {}
+          setTab('settings')
+        }
+        window.addEventListener('xiaocong:open-setup', onOpenSetup)
+        return () => window.removeEventListener('xiaocong:open-setup', onOpenSetup)
+      }, [])
 
       // 首次进剪辑台：环境缺必须项时自动落到「设置与环境」页，并标红提醒
       useEffect(() => {
