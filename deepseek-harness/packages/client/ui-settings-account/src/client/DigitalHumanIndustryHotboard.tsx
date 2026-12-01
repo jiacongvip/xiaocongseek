@@ -100,12 +100,35 @@ type DraftRecord = {
   note?: string
 }
 
+type AuthAccountOption = {
+  id: string
+  spaceId: string
+  spaceName: string
+  bindingId: string
+  platform: 'dy' | 'xhs'
+  label: string
+  nickname: string
+  usable: boolean
+  reason?: string
+}
+
+type HotboardAuthState = {
+  platform: 'dy' | 'xhs'
+  standalone: {
+    ready: boolean
+    source: 'cookie_file' | 'browser_data' | 'none'
+    label: string
+  }
+  accounts: AuthAccountOption[]
+}
+
 type Props = {
   spaceId: string
   companyName: string
   spaces?: SpaceOption[]
   onSelectSpace?: (id: string) => void
   onOpenMaterials: () => void
+  onGoAccounts?: () => void
   onPickCompany?: () => void
   onAskAi?: (prompt: string) => void | Promise<unknown>
   onWatchCreator?: (creator: WatchCreatorPayload) => void | Promise<unknown>
@@ -183,6 +206,7 @@ export function DigitalHumanIndustryHotboard({
   spaces,
   onSelectSpace,
   onOpenMaterials,
+  onGoAccounts,
   onPickCompany,
   onAskAi,
   onWatchCreator,
@@ -192,6 +216,8 @@ export function DigitalHumanIndustryHotboard({
   const [keywords, setKeywords] = useState('')
   const [customTagInput, setCustomTagInput] = useState('')
   const [platform, setPlatform] = useState<'xhs' | 'dy'>('xhs')
+  const [authState, setAuthState] = useState<HotboardAuthState | null>(null)
+  const [accountRef, setAccountRef] = useState<string>('standalone')
   const [slot, setSlot] = useState<SlotId>('product')
   const [busy, setBusy] = useState(false)
   const [downloadBusyId, setDownloadBusyId] = useState('')
@@ -250,6 +276,29 @@ export function DigitalHumanIndustryHotboard({
     setTasks(list.filter((item: McTask) => item && item.id))
   }, [spaceId])
 
+  const loadAuthAccounts = useCallback(async (targetPlatform: 'xhs' | 'dy') => {
+    try {
+      const { response, value } = await readJson(
+        await fetch(`/digital-human-studio/hotboard/auth?platform=${encodeURIComponent(targetPlatform)}`, { credentials: 'same-origin' }),
+      )
+      if (!response.ok || value?.success === false) return
+      const next: HotboardAuthState = {
+        platform: targetPlatform,
+        standalone: value.standalone || { ready: false, source: 'none', label: '独立采集登录（尚未扫码）' },
+        accounts: Array.isArray(value.accounts) ? value.accounts : [],
+      }
+      setAuthState(next)
+      setAccountRef((curr) => {
+        if (curr && curr !== 'standalone' && next.accounts.some((a) => a.id === curr)) return curr
+        const own = next.accounts.find((a) => a.spaceId === spaceRef.current && a.usable)
+        if (own) return own.id
+        const anyOther = next.accounts.find((a) => a.usable)
+        if (anyOther) return anyOther.id
+        return 'standalone'
+      })
+    } catch { /* ignore */ }
+  }, [])
+
   useEffect(() => {
     live.current = true
     setError('')
@@ -266,6 +315,10 @@ export function DigitalHumanIndustryHotboard({
       live.current = false
     }
   }, [spaceId, loadBoard, refreshMedia])
+
+  useEffect(() => {
+    void loadAuthAccounts(platform)
+  }, [spaceId, platform, loadAuthAccounts])
 
   useEffect(() => {
     if (!hasActiveMediaTask(tasks)) return
@@ -297,7 +350,10 @@ export function DigitalHumanIndustryHotboard({
     setKeywords((curr) => curr.split(/[\s,，、]+/).map((item) => item.trim()).filter((item) => item && item !== token).join(' '))
   }
 
-  const refreshBoard = async (overrideKeywords?: string) => {
+  const refreshBoard = async (
+    overrideKeywords?: string,
+    opts?: { headless?: boolean; forceStandalone?: boolean },
+  ) => {
     const pendingInput = customTagInput.trim()
     let kw = (overrideKeywords !== undefined ? overrideKeywords : keywords).trim()
     if (overrideKeywords === undefined && pendingInput) {
@@ -308,10 +364,12 @@ export function DigitalHumanIndustryHotboard({
     }
     if (writing.current || busy) return
     const requestSpaceId = spaceId
+    const chosenAccountRef = opts?.forceStandalone ? 'standalone' : accountRef
+    const useHeadless = opts?.headless === false ? false : true
     writing.current = true
     setBusy(true)
     setError('')
-    setNotice('')
+    setNotice(useHeadless ? '' : '正在打开平台登录窗口，请在弹出的浏览器中扫码登录，完成后会自动抓取热榜…')
     try {
       const { response, value } = await readJson(
         await fetch('/digital-human-studio/industry-hotboard', {
@@ -324,6 +382,8 @@ export function DigitalHumanIndustryHotboard({
             platform,
             maxNotes: 10,
             browserMode: 'standard',
+            accountRef: chosenAccountRef,
+            headless: useHeadless,
           }),
         }),
       )
@@ -338,6 +398,7 @@ export function DigitalHumanIndustryHotboard({
       setBoard(nextBoard)
       setSelectedHit(nextBoard?.hits?.[0] || null)
       setNotice(`已更新 ${nextBoard?.hits?.length || 0} 条行业热门内容。`)
+      await loadAuthAccounts(platform)
       await refreshMedia()
     } catch (reason) {
       if (shouldApplyAsyncResult({ requestSpaceId, currentSpaceId: spaceRef.current, live: live.current })) {
@@ -625,19 +686,36 @@ export function DigitalHumanIndustryHotboard({
   }
 
   const at = formatHotboardTime(board?.collectedAt)
+  const ownAccounts = (authState?.accounts || []).filter((a) => a.spaceId === spaceId)
+  const otherAccounts = (authState?.accounts || []).filter((a) => a.spaceId !== spaceId)
+  const selectedAccount = (authState?.accounts || []).find((a) => a.id === accountRef) || null
+  const authReady = selectedAccount ? selectedAccount.usable : Boolean(authState?.standalone?.ready)
+  const platformName = platform === 'dy' ? '抖音' : '小红书'
 
   return (
     <section className={css.root} aria-label={HOTBOARD_TITLE}>
       {configured === false ? (
         <p className={`${css.banner} ${css.bannerError}`} role="alert">{pendingSetupBanner(setup)}</p>
       ) : null}
-      {error ? <p className={css.error} role="alert">{error}</p> : null}
+      {error ? (
+        <div className={`${css.error} ${css.hotboardErrorRow}`} role="alert">
+          <span>{error}</span>
+          <button
+            type="button"
+            className={css.hotboardAuthBtn}
+            disabled={busy || configured === false}
+            onClick={() => void refreshBoard(undefined, { headless: false, forceStandalone: true })}
+          >
+            弹窗扫码登录并重试
+          </button>
+        </div>
+      ) : null}
       {notice ? <p className={`${css.banner} ${css.bannerOk}`} role="status">{notice}</p> : null}
 
-      {/* 顶部紧凑 2 行工具栏 */}
+      {/* 顶部紧凑工具栏 */}
       <div className={css.hotboardBar}>
         <div className={css.hotboardBarRow}>
-          {spaces && spaces.length > 1 && onSelectSpace ? (
+          {spaces && spaces.length > 0 && onSelectSpace ? (
             <select
               className={css.hotboardSelect}
               aria-label="切换公司"
@@ -747,6 +825,70 @@ export function DigitalHumanIndustryHotboard({
           ) : null}
           {at ? <span className={css.hotboardTime}>更新于 {at}</span> : null}
         </div>
+        <div className={css.hotboardAuthRow}>
+          <span className={css.hotboardAuthLabel}>检索账号</span>
+          <select
+            className={css.hotboardAuthSelect}
+            aria-label="选择热榜检索账号"
+            value={accountRef}
+            disabled={busy}
+            onChange={(event) => setAccountRef(event.target.value)}
+          >
+            {ownAccounts.length > 0 ? (
+              <optgroup label={`${companyName || '当前公司'} 已授权`}>
+                {ownAccounts.map((acc) => (
+                  <option key={acc.id} value={acc.id}>
+                    {acc.spaceName} · {acc.label}{acc.nickname && acc.nickname !== acc.label ? ` (${acc.nickname})` : ''}
+                  </option>
+                ))}
+              </optgroup>
+            ) : null}
+            {otherAccounts.length > 0 ? (
+              <optgroup label="其他公司已授权（可复用）">
+                {otherAccounts.map((acc) => (
+                  <option key={acc.id} value={acc.id}>
+                    {acc.spaceName} · {acc.label}{acc.nickname && acc.nickname !== acc.label ? ` (${acc.nickname})` : ''}
+                  </option>
+                ))}
+              </optgroup>
+            ) : null}
+            <optgroup label="独立采集登录（不走发布账号）">
+              <option value="standalone">
+                {authState?.standalone?.label || `独立采集登录（${platformName}）`}
+              </option>
+            </optgroup>
+          </select>
+
+          <span className={css.hotboardAuthStatus} data-ready={authReady ? 'on' : 'warn'}>
+            <i className={css.hotboardAuthDot} aria-hidden="true" />
+            {selectedAccount
+              ? '已授权，可直接检索'
+              : authReady
+                ? '已登录，可直接检索'
+                : `未登录${platformName}，请先扫码`}
+          </span>
+
+          <button
+            type="button"
+            className={css.hotboardAuthBtn}
+            disabled={busy || configured === false}
+            onClick={() => void refreshBoard(undefined, { headless: false, forceStandalone: true })}
+          >
+            {authReady ? '重新扫码' : `弹窗扫码登录${platformName}`}
+          </button>
+
+          {onGoAccounts && ownAccounts.length === 0 ? (
+            <button
+              type="button"
+              className={css.hotboardAuthBtn}
+              disabled={busy}
+              onClick={onGoAccounts}
+            >
+              去授权公司账号
+            </button>
+          ) : null}
+        </div>
+
         {preview?.usedFallback && !keywordTokens.length ? (
           <p className={css.hotboardSubHint}>{HOTBOARD_FALLBACK_HINT}</p>
         ) : (

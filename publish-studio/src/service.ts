@@ -4,7 +4,7 @@ import { dirname, join } from 'node:path'
 import { isSpaceId } from './paths.js'
 import { publicAuthSettings, saveAuthSettings, acknowledgeQuotaBaseline, loginWithPassword, activateWithCode, clearAuthSession, authSessionPublic, assertPublishAllowed } from './auth.js'
 import { currentUsage } from './quota.js'
-import { listAccountSummaries, saveAccountBinding } from './accounts.js'
+import { listAccountSummaries, resolveCredentialPath, saveAccountBinding } from './accounts.js'
 import { listLoginPlatforms, createPlatformAccount, startPlatformLogin, pollPlatformLogin, cancelPlatformLogin, removePlatformAccount } from './platform-login.js'
 import { getPatrolState, savePatrolPolicy, runPatrol, requestPatrolStop, prepareReplyDraft, rejectPatrolSend, maybeTickPatrol, listAccountOptions, verifyPatrolPage, rejectMarkVerified } from './inbox-patrol.js'
 import { runtimeStatus, listTasks, getTask, prepareTask, challenge, submit, cancelTask, submitGranted } from './execution.js'
@@ -170,6 +170,12 @@ export function createPublishStudio(options?: { fetchImpl?: typeof fetch }) {
     return { ...result, spaceId: space }
   }
 
+  /** 宿主内部复用：按公司与绑定 ID 解析已授权账号的本地状态文件路径（不暴露给 HTTP / AI）。 */
+  function resolveAccountStorage(space: string, bindingId: string) {
+    if (!isSpaceId(space)) throw new Error('非法公司')
+    return resolveCredentialPath(space, bindingId)
+  }
+
   return {
     id: 'publish-studio',
     independent: true as const,
@@ -177,6 +183,7 @@ export function createPublishStudio(options?: { fetchImpl?: typeof fetch }) {
     action,
     humanAction,
     autoSend,
+    resolveAccountStorage,
     runtimeStatus,
     assertPublishAllowed,
     platforms,

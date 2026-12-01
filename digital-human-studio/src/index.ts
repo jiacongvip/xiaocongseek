@@ -11,7 +11,7 @@ import {
   systemPythonNames,
   venvPython,
 } from './platform.js'
-import { publicationAction, publicationHumanAction, publicationGeoAction, publicationTaskMedia, configurePublishStudio } from './publication-service.js'
+import { publicationAction, publicationHumanAction, publicationGeoAction, publicationTaskMedia, configurePublishStudio, getPublishStudio } from './publication-service.js'
 import { loadPacks, packOptions, packView, savePack, checkPack, deletePack, packDownload } from './publish-packs.js'
 import { requireCalendarSpace, loadPublishCalendar, upsertPublishPlan, deletePublishPlan, calendarWorks, setPlanAuto, markPlanPublished } from './publish-calendar.js'
 import { autoPublishTick, autoPublishOverview, autoPublishEnabled, publishPlanNow, lastPublishNow } from './auto-publish.js'
@@ -157,6 +157,7 @@ import {
 } from './comment-wordcloud.js'
 import { probeChromeCdp, runChromeCdpPageMediaDownload, pageMediaCapabilityReport, listPageMediaTasks } from './chrome-cdp-page-media.js'
 import {
+  checkStandaloneCrawlerAuth,
   industryHotboardCapability,
   loadIndustryHotboard,
   resolveIndustryHotboardQuery,
@@ -6426,6 +6427,64 @@ export async function apply(ctx: Context) {
         }
       }),
 
+      register('/digital-human-studio/hotboard/auth', async (req, res) => {
+        if (String(req.method || 'GET').toUpperCase() !== 'GET') {
+          sendJson(res, 405, { success: false, error: 'method not allowed' })
+          return
+        }
+        if (!sameOrigin(req)) {
+          sendJson(res, 403, { success: false, error: 'origin not allowed' })
+          return
+        }
+        try {
+          const url = new URL(String(req.url || '/'), `http://${req.headers.host || '127.0.0.1'}`)
+          const platRaw = String(url.searchParams.get('platform') || 'xhs').trim().toLowerCase()
+          const platform = platRaw === 'dy' ? 'dy' : 'xhs'
+          const publishKey = platform === 'dy' ? 'douyin' : 'xiaohongshu'
+          const standalone = checkStandaloneCrawlerAuth(mediaCrawlerPluginConfig(config), platform)
+          const accounts: Array<{
+            id: string
+            spaceId: string
+            spaceName: string
+            bindingId: string
+            platform: 'dy' | 'xhs'
+            label: string
+            nickname: string
+            usable: boolean
+            reason?: string
+          }> = []
+          const studio = getPublishStudio()
+          if (studio) {
+            for (const sp of spaceStore.spaces) {
+              try {
+                const listed = await publicationAction(sp.id, 'ui', { action: 'studio.accounts.list' })
+                const rows = Array.isArray((listed as any)?.items) ? (listed as any).items : []
+                for (const row of rows) {
+                  if (!row || row.enabled === false) continue
+                  if (String(row.platform || '') !== publishKey) continue
+                  const st = String(row.status || '')
+                  if (st !== 'authorized' && st !== 'ready') continue
+                  if (!row.hasCredentialFile) continue
+                  accounts.push({
+                    id: `${sp.id}:${row.id}`,
+                    spaceId: sp.id,
+                    spaceName: sp.name || sp.id,
+                    bindingId: String(row.id),
+                    platform,
+                    label: String(row.label || row.nickname || publishKey),
+                    nickname: String(row.nickname || ''),
+                    usable: true,
+                  })
+                }
+              } catch { /* ignore per-space list errors */ }
+            }
+          }
+          sendJson(res, 200, { success: true, platform, standalone, accounts })
+        } catch (e: any) {
+          sendJson(res, 400, { success: false, error: e?.message || '读取热榜授权账号失败' })
+        }
+      }),
+
       register('/digital-human-studio/industry-hotboard', async (req, res) => {
         const method = String(req.method || 'GET').toUpperCase()
         let spaceQuery = ''
@@ -6472,15 +6531,34 @@ export async function apply(ctx: Context) {
           const body = await readJson(req)
           const target = isSpaceId(String(body.space || '')) ? String(body.space) : spaceId
           const targetSpace = spaceStore.spaces.find(item => item.id === target) || currentSpace(spaceStore)
+          const platform = (String(body.platform || 'xhs').trim() || 'xhs') as any
+          let cookieFile: string | undefined
+          const accountRef = String(body.accountRef || '').trim()
+          if (accountRef && accountRef !== 'standalone') {
+            const sep = accountRef.indexOf(':')
+            if (sep <= 0) throw new Error('所选检索账号格式无效')
+            const acctSpaceId = accountRef.slice(0, sep).trim()
+            const bindingId = accountRef.slice(sep + 1).trim()
+            const studio = getPublishStudio()
+            if (!studio?.resolveAccountStorage) throw new Error('发布账号服务未就绪，请改用弹窗扫码登录')
+            const resolved = studio.resolveAccountStorage(acctSpaceId, bindingId)
+            const expectedKey = platform === 'dy' ? 'douyin' : 'xiaohongshu'
+            if (String(resolved.binding?.platform || '') !== expectedKey) {
+              throw new Error('所选账号与当前热榜平台不匹配')
+            }
+            cookieFile = resolved.path
+          }
           const result = await runIndustryHotboard({
             spaceId: target,
             spaceName: targetSpace?.name,
             brief: targetSpace?.brief,
             keywords: String(body.keywords || body.keyword || body.q || '').trim(),
-            platform: (String(body.platform || 'xhs').trim() || 'xhs') as any,
+            platform,
             maxNotes: Math.min(10, Math.max(1, Number(body.maxNotes || body.limit || 10) || 10)),
             browserMode: normalizeBrowserMode(body.browserMode ?? config.mediaCrawlerBrowserMode),
             cdpPort: normalizeCdpPort(body.cdpPort ?? config.mediaCrawlerCdpPort, 9222),
+            cookieFile,
+            headless: body.headless === false ? false : true,
             pluginConfig: mediaCrawlerPluginConfig(config),
           })
           sendJson(res, result.success ? 200 : 400, { ...result, capability: { ...result.capability, ...capability } })

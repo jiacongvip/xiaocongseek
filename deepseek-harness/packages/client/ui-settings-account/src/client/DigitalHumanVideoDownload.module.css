@@ -1109,3 +1109,85 @@
   padding: 0 12px;
 }
 
+.hotboardAuthRow {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  padding-top: 6px;
+  border-top: 1px dashed var(--line);
+}
+
+.hotboardAuthLabel {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--ink2);
+  white-space: nowrap;
+}
+
+.hotboardAuthSelect {
+  height: 28px;
+  max-width: 300px;
+  min-width: 180px;
+  padding: 0 8px;
+  border: 1px solid var(--line-strong);
+  border-radius: 7px;
+  background: var(--input-bg);
+  color: var(--ink);
+  font-size: 12px;
+  outline: 0;
+}
+
+.hotboardAuthStatus {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 12px;
+  color: var(--ink2);
+}
+
+.hotboardAuthStatus[data-ready='on'] {
+  color: var(--success);
+}
+
+.hotboardAuthStatus[data-ready='warn'] {
+  color: var(--warn);
+}
+
+.hotboardAuthDot {
+  width: 6px;
+  height: 6px;
+  border-radius: 999px;
+  background: currentColor;
+}
+
+.hotboardAuthBtn {
+  height: 26px;
+  padding: 0 10px;
+  border: 1px solid var(--line-strong);
+  border-radius: 7px;
+  background: var(--surface);
+  color: var(--ink);
+  font-size: 12px;
+  font-weight: 500;
+  cursor: pointer;
+}
+
+.hotboardAuthBtn:hover:not(:disabled) {
+  background: var(--surface-hover, rgba(0, 0, 0, 0.04));
+}
+
+.hotboardAuthBtn:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+
+.hotboardErrorRow {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+

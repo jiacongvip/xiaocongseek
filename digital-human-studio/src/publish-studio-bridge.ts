@@ -6,6 +6,8 @@ export type PublishStudioLike = {
   humanAction: (space: string, input: Record<string, unknown>, session: string, opts?: { dryRun?: boolean }) => Promise<any>
   /** 宿主机定时器专用：执行用户已勾选「到点自动发」的已准备任务。不对外开放 HTTP。 */
   autoSend?: (space: string, input: Record<string, unknown>) => Promise<any>
+  /** 宿主内部复用：解析已授权账号的本地状态文件路径。 */
+  resolveAccountStorage?: (space: string, bindingId: string) => { binding: any; path: string; revision: number }
   runtimeStatus: () => { enabled: boolean; mode: string; reasons: string[] }
 }
 

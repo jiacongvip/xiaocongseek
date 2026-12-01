@@ -127,6 +127,8 @@ export type McCliPlan = {
   keywords?: string
   browserMode?: MediaCrawlerBrowserMode
   cdpPort?: number
+  cookieFile?: string
+  headless?: boolean
 }
 
 export type KeywordSearchHit = {
@@ -773,6 +775,8 @@ export function buildMcSearchCliPlan(input: {
   timeoutMs?: number
   browserMode?: MediaCrawlerBrowserMode
   cdpPort?: number
+  cookieFile?: string
+  headless?: boolean
 }): McCliPlan {
   const saveDataPath = resolve(input.saveDataPath)
   const root = resolve(input.root)
@@ -822,7 +826,7 @@ export function buildMcSearchCliPlan(input: {
     '--max_concurrency_num',
     '1',
     '--headless',
-    'true',
+    input.headless === false ? 'false' : 'true',
   ]
   return {
     cwd: root,
@@ -836,6 +840,8 @@ export function buildMcSearchCliPlan(input: {
     keywords,
     browserMode,
     cdpPort,
+    ...(input.cookieFile ? { cookieFile: input.cookieFile } : {}),
+    ...(input.headless === false ? { headless: false } : {}),
   }
 }
 
@@ -972,6 +978,8 @@ export function liveMcRunner(
           HOME: process.env.HOME,
           LANG: process.env.LANG || 'en_US.UTF-8',
           ...modeEnv,
+          ...(plan.cookieFile ? { DH_MC_COOKIE_FILE: plan.cookieFile } : {}),
+          ...(plan.headless === false ? { DH_MC_HEADLESS: 'false' } : {}),
         },
         stdio: ['ignore', 'pipe', 'pipe'],
         shell: false,
@@ -1327,6 +1335,8 @@ export async function runPlatformKeywordSearch(input: {
   maxNotes?: number
   browserMode?: MediaCrawlerBrowserMode
   cdpPort?: number
+  cookieFile?: string
+  headless?: boolean
   pluginConfig?: Partial<MediaCrawlerRuntimeConfig>
   runner?: CliRunner
 }): Promise<{ success: boolean; task: McTask; capability: ReturnType<typeof mediacrawlerCapabilityReport> }> {
@@ -1391,6 +1401,8 @@ export async function runPlatformKeywordSearch(input: {
       timeoutMs: config.mediaCrawlerTimeoutMs,
       browserMode,
       cdpPort,
+      cookieFile: input.cookieFile,
+      headless: input.headless,
     })
     assertSafeCliPlan(plan, config.mediaCrawlerRoot)
   } catch (e: any) {

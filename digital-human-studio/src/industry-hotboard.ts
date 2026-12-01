@@ -3,10 +3,14 @@
  * Xiaohongshu search defaults to SORT_TYPE=popularity_descending (most popular).
  * This is not a national 热搜词条榜 / Pro HomeFeed --type.
  */
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
-import { dirname, join } from 'node:path'
+import { randomUUID } from 'node:crypto'
+import { existsSync, mkdirSync, readdirSync, readFileSync, statSync, unlinkSync, writeFileSync } from 'node:fs'
+import { homedir } from 'node:os'
+import { dirname, join, resolve } from 'node:path'
+import { isPathInside } from './platform.js'
 import { isSpaceId, spaceAssetRoot, type ClientBrief } from './spaces.js'
 import {
+  resolveRuntimeConfig,
   runPlatformKeywordSearch,
   summarizeKeywordSearchSample,
   type KeywordSearchHit,
@@ -301,6 +305,44 @@ function sortNoteFor(platform: McPlatform): string {
   return '关键词搜索样本，按赞评排序'
 }
 
+export function checkStandaloneCrawlerAuth(
+  pluginConfig: Partial<MediaCrawlerRuntimeConfig> | undefined,
+  platform: McPlatform,
+): { ready: boolean; source: 'cookie_file' | 'browser_data' | 'none'; label: string } {
+  const plat = platform === 'dy' ? 'dy' : 'xhs'
+  const resolved = resolveRuntimeConfig(pluginConfig)
+  const mcRoot = resolved.config.mediaCrawlerRoot
+  if (!mcRoot) {
+    return { ready: false, source: 'none', label: '独立扫码登录（采集环境未就绪）' }
+  }
+  const filePath = join(mcRoot, plat === 'dy' ? '.douyin_cookies.txt' : '.xhs_cookies.txt')
+  if (existsSync(filePath)) {
+    try {
+      const st = statSync(filePath)
+      if (st.isFile() && st.size > 8 && st.size < 200_000) {
+        return {
+          ready: true,
+          source: 'cookie_file',
+          label: plat === 'dy' ? '独立采集登录（抖音已就绪）' : '独立采集登录（小红书已就绪）',
+        }
+      }
+    } catch { /* ignore */ }
+  }
+  const profileDir = join(mcRoot, 'browser_data', `${plat}_user_data_dir`)
+  if (existsSync(profileDir)) {
+    try {
+      if (readdirSync(profileDir).some((n) => !n.startsWith('.'))) {
+        return { ready: true, source: 'browser_data', label: '独立采集登录（已保存浏览器会话）' }
+      }
+    } catch { /* ignore */ }
+  }
+  return {
+    ready: false,
+    source: 'none',
+    label: '独立采集登录（尚未扫码）',
+  }
+}
+
 export async function runIndustryHotboard(input: {
   spaceId: string
   spaceName?: string
@@ -310,6 +352,8 @@ export async function runIndustryHotboard(input: {
   maxNotes?: number
   browserMode?: MediaCrawlerBrowserMode
   cdpPort?: number
+  cookieFile?: string
+  headless?: boolean
   pluginConfig?: Partial<MediaCrawlerRuntimeConfig>
   runner?: CliRunner
 }): Promise<{
@@ -334,6 +378,8 @@ export async function runIndustryHotboard(input: {
     maxNotes: input.maxNotes ?? 10,
     browserMode: input.browserMode,
     cdpPort: input.cdpPort,
+    cookieFile: input.cookieFile,
+    headless: input.cookieFile ? true : input.headless,
     pluginConfig: input.pluginConfig,
     runner: input.runner,
   })

@@ -4041,6 +4041,7 @@ export function DigitalHumanPanel({ sendToChat, askAi }: { sendToChat?: SendToCh
                       spaces={spaces.map(item => ({ id: item.id, name: item.name }))}
                       onSelectSpace={(id) => { void selectCompany(id).catch(() => {}) }}
                       onOpenMaterials={() => { void openCompanyMaterials(space.id) }}
+                      onGoAccounts={() => { setAppPage('platform-accounts'); setCompanyOpen(false) }}
                       onPickCompany={() => { setAppPage('companies'); setCompanyOpen(false) }}
                       onAskAi={askAi ? (prompt) => askAi(prompt, { spaceId: space.id }) : undefined}
                       onWatchCreator={async (creator: WatchCreatorPayload) => {

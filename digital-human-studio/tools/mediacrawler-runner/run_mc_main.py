@@ -33,12 +33,15 @@ def _mode_is_cdp_existing() -> bool:
     return mode in ("cdp_existing", "cdp", "connect_existing", "existing")
 
 
-# Original MC cookie files live in the project root. Never read publish-studio cookie dirs.
-SAVED_COOKIE_FILES = {"dy": ".douyin_cookies.txt"}
+# Original MC cookie files live in the project root.
+SAVED_COOKIE_FILES = {"dy": ".douyin_cookies.txt", "xhs": ".xhs_cookies.txt"}
 SAVED_COOKIE_MAX_BYTES = 100_000
 
 
 def saved_cookie_path(mc_root: str, platform: str) -> str | None:
+    override = (os.environ.get("DH_MC_COOKIE_FILE") or "").strip()
+    if override and os.path.isfile(override):
+        return os.path.abspath(override)
     name = SAVED_COOKIE_FILES.get(str(platform or "").strip().lower())
     if not name:
         return None
@@ -55,13 +58,26 @@ def read_saved_cookie_header(path: str, max_bytes: int = SAVED_COOKIE_MAX_BYTES)
         return ""
     with open(path, encoding="utf-8") as fh:
         text = fh.read().strip()
+    if path.lower().endswith(".json"):
+        import json
+        try:
+            payload = json.loads(text)
+            entries = payload.get("cookies") if isinstance(payload, dict) else []
+            pairs = [
+                f"{item['name']}={item['value']}"
+                for item in (entries or [])
+                if isinstance(item, dict) and item.get("name") and item.get("value")
+            ]
+            return "; ".join(pairs)
+        except Exception:
+            return ""
     if "=" not in text:
         return ""
     return text
 
 
 def apply_saved_platform_login() -> str:
-    """Match original `--lt cookie`: inject MC's own saved cookies, never argv.
+    """Match original `--lt cookie`: inject saved cookies (or selected account cookie file), never argv.
 
     Chrome-exported Douyin cookies often have sessionid/sid_tt without LOGIN_STATUS.
     Original login_by_cookies injects them and sets HasUserLogin. QR is not required.
@@ -83,7 +99,7 @@ def apply_saved_platform_login() -> str:
     config.HEADLESS = True
     config.CDP_HEADLESS = True
     print(
-        "[dh-mc-runner] using original MediaCrawler saved cookie login (%s); headless; cookie values not printed"
+        "[dh-mc-runner] using saved cookie login (%s); headless; cookie values not printed"
         % os.path.basename(path),
         flush=True,
     )
@@ -120,12 +136,13 @@ def apply_browser_mode() -> str:
         mode_norm = "cdp_launch"
     else:
         # standard / playwright persistent — force CDP off for this process.
-        # Original WebUI passes --headless true on this Mac (no DISPLAY).
-        # Workbench refresh must not open a visible Playwright window.
+        # Default headless=True for silent background refresh; DH_MC_HEADLESS=false
+        # opens a visible browser window when the user explicitly triggers QR login.
         config.ENABLE_CDP_MODE = False
         config.CDP_CONNECT_EXISTING = False
-        config.HEADLESS = True
-        config.CDP_HEADLESS = True
+        headless = (os.environ.get("DH_MC_HEADLESS") or "true").strip().lower() not in ("0", "false", "no")
+        config.HEADLESS = headless
+        config.CDP_HEADLESS = headless
         mode_norm = "standard"
 
     print(
