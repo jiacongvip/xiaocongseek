@@ -47,9 +47,9 @@ export function recordRailSignature(model: RecordRailModel | null): string {
 }
 
 export function shouldShowRecordRail(appPage: string, companyOpen: boolean, hasCompanyContext = true): boolean {
-  if (appPage === 'home') return false
+  if (appPage === 'home' || appPage === 'industry-hotboard' || appPage === 'creator-watchlist') return false
   if (appPage === 'companies') return companyOpen
-  if (appPage === 'publish' || appPage === 'video-download' || appPage === 'industry-hotboard' || appPage === 'creator-watchlist') return hasCompanyContext
+  if (appPage === 'publish' || appPage === 'video-download') return hasCompanyContext
   return appPage === 'create'
     || appPage === 'works'
     || appPage === 'materials'
@@ -69,8 +69,6 @@ export function defaultRecordRail(appPage: string, companyOpen: boolean): { titl
   if (appPage === 'calendar') return { title: '这天排期', empty: '这一天没有排期' }
   if (appPage === 'platform-accounts') return { title: '账号', empty: '还没有账号' }
   if (appPage === 'video-download') return { title: '采集', empty: '还没有采集任务。' }
-  if (appPage === 'industry-hotboard') return { title: '热榜', empty: '还没有行业热榜。' }
-  if (appPage === 'creator-watchlist') return { title: '盯盘博主', empty: '还没有添加对标博主。' }
   return null
 }
 

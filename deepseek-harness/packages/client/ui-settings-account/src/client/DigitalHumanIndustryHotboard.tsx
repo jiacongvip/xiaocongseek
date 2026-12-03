@@ -371,7 +371,12 @@ export function DigitalHumanIndustryHotboard({
     setBusy(true)
     setError('')
     setErrorDetail('')
-    setNotice(useHeadless ? '' : '正在打开平台登录窗口，请在弹出的浏览器中扫码登录，完成后会自动抓取热榜…')
+    const platformLabel = platform === 'dy' ? '抖音' : '小红书'
+    setNotice(
+      useHeadless
+        ? ''
+        : `已打开${platformLabel}登录窗口：请在窗口里点「登录」→「扫码登录」，用手机 App 扫码；登录成功后会自动抓取热榜（最多等 10 分钟）。`,
+    )
     try {
       const { response, value } = await readJson(
         await fetch('/digital-human-studio/industry-hotboard', {
@@ -633,19 +638,6 @@ export function DigitalHumanIndustryHotboard({
   const failureMessage = collectFailureClerkMessage(selectedFailure, selectedTask)
   const failureDetails = collectFailureDetails(selectedTask)
 
-  useRecordRail({
-    title: HOTBOARD_TITLE,
-    empty: hotboardRailEmpty(),
-    stamp: `${busy}:${hits.length}:${selectedTaskId}:${board?.collectedAt || 0}`,
-    items: hits.map((hit) => ({
-      id: `${hit.rank}-${hit.url || hit.title}`,
-      title: (hit.title || '条目').slice(0, 28),
-      meta: `赞 ${hit.likedCount || 0} · 评 ${hit.commentCount || 0}`,
-      selected: activeHit?.url === hit.url && activeHit?.title === hit.title,
-      onClick: () => setSelectedHit(hit),
-    })),
-  })
-
   useEffect(() => {
     const submission = submissionRef.current
     const task = tasks.find((item) => item.id === submission?.taskId)
@@ -723,6 +715,18 @@ export function DigitalHumanIndustryHotboard({
         </div>
       ) : null}
       {notice ? <p className={`${css.banner} ${css.bannerOk}`} role="status">{notice}</p> : null}
+      {authState && !authReady && !busy && configured !== false ? (
+        <p className={`${css.banner} ${css.bannerWarn}`} role="status">
+          还没登录{platformName}，热榜要先登录一次（登录状态会保存在本机）。
+          <button
+            type="button"
+            className={css.hotboardAuthBtn}
+            onClick={() => void refreshBoard(undefined, { headless: false, forceStandalone: true })}
+          >
+            扫码登录{platformName}
+          </button>
+        </p>
+      ) : null}
 
       {/* 顶部紧凑工具栏 */}
       <div className={css.hotboardBar}>
@@ -795,7 +799,14 @@ export function DigitalHumanIndustryHotboard({
             type="button"
             className={css.primary}
             disabled={busy || configured === false}
-            onClick={() => void refreshBoard()}
+            onClick={() => {
+              if (!authReady && accountRef === 'standalone') {
+                // 没登录就别先跑搜索：直接弹登录窗口，让用户先扫码授权
+                void refreshBoard(undefined, { headless: false, forceStandalone: true })
+                return
+              }
+              void refreshBoard()
+            }}
           >
             {busy ? HOTBOARD_REFRESHING : HOTBOARD_REFRESH}
           </button>
@@ -938,7 +949,14 @@ export function DigitalHumanIndustryHotboard({
             type="button"
             className={css.primary}
             disabled={busy || configured === false}
-            onClick={() => void refreshBoard()}
+            onClick={() => {
+              if (!authReady && accountRef === 'standalone') {
+                // 没登录就别先跑搜索：直接弹登录窗口，让用户先扫码授权
+                void refreshBoard(undefined, { headless: false, forceStandalone: true })
+                return
+              }
+              void refreshBoard()
+            }}
           >
             {busy ? HOTBOARD_REFRESHING : HOTBOARD_REFRESH}
           </button>
