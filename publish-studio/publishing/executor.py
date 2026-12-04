@@ -28,7 +28,8 @@ def fail(code: int, **payload):
 def verify_platform_result(platform: str, account: Path, title: str) -> dict:
     """发布后去平台后台核实：作品数是否增加、标题是否出现。
 
-    只做只读访问，绝不触发任何发布动作；失败就返回 ok=False，不影响主流程判定。
+    只做只读访问，绝不触发任何发布动作；失败就返回 ok=False。
+    上传刚结束平台列表可能有延迟，最多刷新核实 3 次；草稿箱不算发布，标题只在作品管理列表出现才算。
     """
     if platform != "douyin":
         return {"ok": False, "skipped": "暂只支持抖音后台核实"}
@@ -38,18 +39,25 @@ def verify_platform_result(platform: str, account: Path, title: str) -> dict:
         from playwright.sync_api import sync_playwright
         import re
 
+        needle = title.strip()[:12]
         with sync_playwright() as pw:
             browser = pw.chromium.launch(headless=True)
             context = browser.new_context(storage_state=str(account))
             page = context.new_page()
-            page.goto("https://creator.douyin.com/creator-micro/content/manage", timeout=45000)
-            page.wait_for_timeout(6000)
-            body = page.inner_text("body") or ""
-            match = re.search(r"作品\s*\((\d+)\)", body)
-            works = int(match.group(1)) if match else None
-            needle = title.strip()[:12]
-            found = bool(needle) and needle in body
-            pending = body.count("审核中")
+            works = None
+            pending = 0
+            found = False
+            for attempt in range(3):
+                page.goto("https://creator.douyin.com/creator-micro/content/manage", timeout=45000)
+                page.wait_for_timeout(6000 if attempt == 0 else 9000)
+                body = page.inner_text("body") or ""
+                match = re.search(r"作品\s*\((\d+)\)", body)
+                if match:
+                    works = int(match.group(1))
+                found = bool(needle) and needle in body
+                pending = body.count("审核中")
+                if found:
+                    break
             browser.close()
             return {"ok": bool(found), "works": works, "titleFound": found, "pendingReview": pending, "title": needle}
     except Exception as exc:

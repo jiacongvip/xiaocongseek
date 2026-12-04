@@ -14,15 +14,15 @@ const branch = panel.slice(
 )
 
 describe('industry hotboard desk', () => {
-  it('adds a left-nav 热榜 entry next to 采集', () => {
-    expect(panel).toContain("isSideNavOn(appPage, 'industry-hotboard')")
+  it('adds one 选题 left-nav entry covering hotboard and watchlist', () => {
+    expect(panel).toContain("isSideNavOn(appPage, 'topics')")
     expect(panel).toContain('热榜')
     expect(branch).toContain('DigitalHumanIndustryHotboard')
-    expect(branch).toContain("subtitle: '按这家公司的行业词，搜最近最热的样本。'")
-    expect(HOTBOARD_TITLE).toBe('热榜')
+    expect(branch).toContain("subtitle: '先选公司，AI 拆今天能拍的选题，再用行业样本做热度。'")
+    expect(HOTBOARD_TITLE).toBe('行业选题榜')
     expect(HOTBOARD_DISCLAIMER).not.toContain('爬虫')
-    expect(HOTBOARD_DISCLAIMER).toContain('小红书默认按热度排序')
-    expect(shouldShowRecordRail('industry-hotboard', false, true)).toBe(true)
+    expect(HOTBOARD_DISCLAIMER).toContain('抖音/小红书行业样本')
+    expect(shouldShowRecordRail('industry-hotboard', false, true)).toBe(false)
   })
 
   it('uses business copy and supports one-click script writing and library ingestion', () => {
@@ -39,5 +39,13 @@ describe('industry hotboard desk', () => {
     expect(board).not.toContain("browserMode: 'cdp_existing'")
     expect(board).not.toContain('官方热搜榜')
     expect(board).not.toContain('--type hot')
+  })
+
+  it('hands one prompt to the chat agent and reads the saved topic library back', () => {
+    expect(board).toContain('buildTopicAgentPrompt')
+    expect(board).toContain('让 AI 找热点出选题')
+    expect(board).toContain('xiaocong_topics_save')
+    expect(board).toContain('/digital-human-studio/industry-topics')
+    expect(board).toContain('fetchSavedTopics')
   })
 })

@@ -233,6 +233,46 @@ assert.equal(m.mediacrawlerCapabilityReport({}).hotBoard.officialHotSearch, fals
 assert.equal(m.mediacrawlerCapabilityReport({}).keywordSearch.wiredInPlugin, true)
 assert.throws(() => m.normalizeSearchKeyword(''), /关键词/)
 assert.equal(m.normalizeSearchKeyword(' 小程序开发 '), '小程序开发')
+assert.equal(m.normalizeSearchKeywordList('家政 维修 保洁'), '家政,维修,保洁')
+assert.equal(m.normalizeSearchKeywordList('家政,维修，保洁、开荒'), '家政,维修,保洁,开荒')
+
+const multiSearchPlan = m.buildMcSearchCliPlan({
+  root: detected.root,
+  python: detected.python,
+  platform: 'xhs',
+  keywords: '家政 维修 保洁',
+  saveDataPath: join(isolatedHome, '.dsh/digital-human-assets/mediacrawler-jobs/t-search-multi/out'),
+  maxNotes: 10,
+})
+assert.equal(multiSearchPlan.argv[multiSearchPlan.argv.indexOf('--keywords') + 1], '家政,维修,保洁')
+
+const xhsOut = join(isolatedHome, '.dsh/digital-human-assets/mediacrawler-jobs/t-xhs-search/out')
+const { mkdirSync: mkdirXhs, writeFileSync: writeXhs } = await import('node:fs')
+mkdirXhs(xhsOut, { recursive: true })
+writeXhs(join(xhsOut, 'xhs.jsonl'), [
+  JSON.stringify({
+    note_id: 'xhs-note-1',
+    title: '小红书笔记一',
+    note_url: 'https://www.xiaohongshu.com/explore/xhs-note-1?xsec_token=t',
+    liked_count: '1.2万',
+    comment_count: '34',
+    collected_count: '56',
+    nickname: '小王',
+    source_keyword: '家政',
+  }),
+  JSON.stringify({
+    note_id: 'xhs-note-2',
+    title: '小红书笔记二',
+    liked_count: '10',
+    source_keyword: '保洁',
+  }),
+].join('\n') + '\n')
+const xhsHits = m.collectKeywordSearchHits(xhsOut, 10, 'xhs')
+assert.equal(xhsHits.length, 2)
+assert.equal(xhsHits[0].url, 'https://www.xiaohongshu.com/explore/xhs-note-1?xsec_token=t')
+assert.equal(xhsHits[1].url, 'https://www.xiaohongshu.com/explore/xhs-note-2')
+assert.equal(xhsHits[0].likedCount, '1.2万')
+assert.equal(xhsHits[0].nickname, '小王')
 
 const searchPlan = m.buildMcSearchCliPlan({
   root: detected.root,

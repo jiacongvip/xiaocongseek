@@ -131,7 +131,7 @@
 
 .grid {
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(min(240px, 100%), 1fr));
+  grid-template-columns: repeat(auto-fill, minmax(min(320px, 100%), 1fr));
   gap: 12px;
   margin: 0;
   padding: 0;
@@ -378,12 +378,14 @@
 
 .acctActions {
   display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
   gap: 6px;
 }
 
 .acctActions button {
   height: 26px;
-  padding: 0 10px;
+  padding: 0 9px;
   font-size: 11.5px;
 }
 
@@ -513,6 +515,169 @@
 
 .field input::placeholder {
   color: var(--ink3);
+}
+
+/* 平台选择：展开的图标宫格，一行 6 个（窄屏 4 个）。 */
+.platformField {
+  display: grid;
+  gap: 8px;
+}
+
+.platformHead {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.platformLabel {
+  color: var(--ink3);
+  font-size: 11.5px;
+  letter-spacing: 0.02em;
+}
+
+.platformMeta {
+  color: var(--ink3);
+  font-size: 11.5px;
+}
+
+.platformGrid {
+  display: grid;
+  grid-template-columns: repeat(6, minmax(0, 1fr));
+  gap: 2px;
+  padding: 8px;
+  border: 1px solid var(--line);
+  border-radius: 14px;
+  background: color-mix(in srgb, var(--tool) 55%, transparent);
+}
+
+.platformCell {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 7px;
+  padding: 10px 2px 9px;
+  border: 0;
+  border-radius: 11px;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  cursor: pointer;
+  transition: background 0.14s, box-shadow 0.14s;
+}
+
+.platformCell:hover:not(:disabled) {
+  background: var(--card);
+  box-shadow: 0 1px 2px rgb(0 0 0 / 0.05), 0 0 0 1px rgb(0 0 0 / 0.03);
+}
+
+.platformCell:disabled {
+  cursor: default;
+  opacity: 0.55;
+}
+
+.platformCell:focus-visible {
+  outline: 2px solid var(--ink);
+  outline-offset: 1px;
+}
+
+.platformCell[data-on='on'] {
+  background: var(--card);
+  box-shadow: 0 0 0 1px color-mix(in srgb, var(--ink) 9%, transparent), 0 2px 6px rgb(0 0 0 / 0.05);
+}
+
+.platformIcon {
+  position: relative;
+  width: 44px;
+  height: 44px;
+  border-radius: 12px;
+  box-shadow: 0 0 0 1px var(--line-strong), 0 3px 6px rgb(23 24 26 / 0.07);
+  transition: box-shadow 0.16s;
+}
+
+.platformIconImg {
+  display: block;
+  width: 100%;
+  height: 100%;
+  border-radius: 12px;
+  object-fit: cover;
+}
+
+.platformIconMono {
+  display: grid;
+  place-items: center;
+  width: 100%;
+  height: 100%;
+  border-radius: 12px;
+  background: var(--tool);
+  color: var(--ink2);
+  font-size: 15px;
+  font-weight: 600;
+}
+
+.platformCell[data-on='on'] .platformIcon {
+  box-shadow: 0 0 0 1.5px var(--ink), 0 0 0 5px color-mix(in srgb, var(--ink) 7%, transparent);
+}
+
+.platformName {
+  max-width: 100%;
+  overflow: hidden;
+  color: var(--ink2);
+  font-size: 11.5px;
+  line-height: 1;
+  letter-spacing: 0.2px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.platformCell[data-on='on'] .platformName {
+  color: var(--ink);
+  font-weight: 600;
+}
+
+.platformTick {
+  position: absolute;
+  right: -5px;
+  bottom: -5px;
+  width: 16px;
+  height: 16px;
+  border: 2px solid var(--card);
+  border-radius: 50%;
+  background: var(--ink);
+  opacity: 0;
+  transition: opacity 0.14s;
+}
+
+.platformTick::after {
+  content: '';
+  position: absolute;
+  left: 2.5px;
+  top: 3.5px;
+  width: 5px;
+  height: 3px;
+  border-left: 1.6px solid var(--card);
+  border-bottom: 1.6px solid var(--card);
+  transform: rotate(-45deg);
+}
+
+.platformCell[data-on='on'] .platformTick {
+  opacity: 1;
+}
+
+/* 账号卡上的平台图标 */
+.platformGlyph {
+  display: block;
+  width: 100%;
+  height: 100%;
+  border-radius: 9px;
+  object-fit: cover;
+}
+
+@media (max-width: 640px) {
+  .platformGrid {
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+  }
 }
 
 .actions {

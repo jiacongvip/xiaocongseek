@@ -259,6 +259,8 @@ export async function syncWatchedCreator(input: {
   maxNotes?: number
   browserMode?: MediaCrawlerBrowserMode
   cdpPort?: number
+  cookieFile?: string
+  headless?: boolean
   pluginConfig?: Partial<MediaCrawlerRuntimeConfig>
   runner?: CliRunner
 }): Promise<{
@@ -267,19 +269,37 @@ export async function syncWatchedCreator(input: {
   creator?: WatchedCreator
   task?: McTask
   error?: string
+  code?: string
+  nextStep?: string
 }> {
   const snapshot = loadCreatorWatchlist(input.spaceId)
   const creator = snapshot.creators.find((c) => c.id === input.creatorId)
   if (!creator) {
     return { success: false, snapshot, error: '未找到该对标博主' }
   }
+  // Search hits only expose a masked nickname on Douyin (e.g. 自*). Searching that
+  // string can never resolve the author; creator mode needs the homepage URL.
+  const maskedName = /[*＊]/.test(creator.name)
+  if (maskedName && !creator.profileUrl) {
+    return {
+      success: false,
+      snapshot,
+      creator,
+      code: 'creator_profile_required',
+      error: `平台只返回了打码昵称「${creator.name}」，按昵称定位不到本人。请先补上该作者的主页链接，再同步最新作品。`,
+      nextStep: '点「补主页链接」，粘贴抖音/小红书作者主页地址后重新同步。',
+    }
+  }
   const result = await runPlatformKeywordSearch({
     spaceId: input.spaceId,
     platform: creator.platform as McPlatform,
     keywords: creator.name,
+    creatorUrl: creator.profileUrl,
     maxNotes: Math.min(10, Math.max(3, Number(input.maxNotes || 8) || 8)),
     browserMode: input.browserMode,
     cdpPort: input.cdpPort,
+    cookieFile: input.cookieFile,
+    headless: input.headless,
     pluginConfig: input.pluginConfig,
     runner: input.runner,
   })
@@ -295,6 +315,11 @@ export async function syncWatchedCreator(input: {
   const nextVideos = mapHitsToWatchedVideos(result.task.searchHits, creator.name)
   if (nextVideos.length) {
     creator.videos = nextVideos
+    // Creator mode returns the real profile nickname; replace a masked search-name.
+    if (maskedName) {
+      const realName = nextVideos.find((video) => video.nickname && !/[*＊]/.test(video.nickname))?.nickname
+      if (realName) creator.name = realName
+    }
   }
   creator.lastSyncedAt = Date.now()
   saveCreatorWatchlist(input.spaceId, snapshot)

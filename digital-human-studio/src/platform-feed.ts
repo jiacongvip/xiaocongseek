@@ -58,5 +58,9 @@ export function platformPromptLines(platforms: string[]): string[] {
   return [
     head,
     '默认时长：抖音 30–45 秒、视频号 60–90 秒、快手 40–60 秒；小红书按图文 300–400 字写。用户这一轮说了时长或字数，就以这一轮为准。',
+    ...(list.length ? [
+      '做行业热榜/选题样本时，优先用这些已授权账号的登录态；账号 ID 从 /digital-human-studio/hotboard/auth?platform=dy|xhs 的 accounts[].id 取，传给行业热榜刷新接口的 accountRef。不要默认让用户去采集器窗口扫码，也不要说发布登录和搜索登录不能共用。',
+      '只有 accounts 为空，或账号登录态确实过期时，才让用户到「平台账号」重新授权；不要一上来就报“没登录”。',
+    ] : []),
   ]
 }

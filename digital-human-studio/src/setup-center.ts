@@ -166,8 +166,8 @@ function checkCrawler(): SetupItem {
     label: '采集环境',
     ok: mc.ready,
     blocking: false,
-    detail: mc.ready ? '已就绪（httpx / playwright / pandas）' : '采集页用不了（热榜、下素材）',
-    sizeHint: '约 500MB',
+    detail: mc.ready ? '已就绪（依赖 + Chromium 浏览器）' : '采集页用不了（热榜、扫码登录、下素材）',
+    sizeHint: '约 600MB',
     action: mc.ready ? undefined : 'crawler',
     hint: mc.ready ? undefined : mc.hint,
   }

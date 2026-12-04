@@ -394,6 +394,10 @@ function buildMcpServer(shellPort: () => number | undefined, bridgeToken: string
     space: { name: 'space', description: '可选：公司 ID', optional: true },
   }, 120_000)
   registerPost('xiaocong_platform_media', '通过 MediaCrawler 发起社媒平台关键词搜索或对标视频采集（抖音/小红书等，payload 含 action/platform/keywords/space?）', '/digital-human-studio/platform-media', 180_000)
+  registerGet('xiaocong_topics_list', '读取当前公司已保存的选题库（选题方向：标题/角度/搜索词/平台），对话里拆选题前先看这里避开重复', '/digital-human-studio/industry-topics', {
+    space: { name: 'space', description: '可选：公司 ID，不传读当前公司', optional: true },
+  })
+  registerPost('xiaocong_topics_save', '把拆好的选题方向存进公司本地选题库，存完工作台「选题」页会直接展示（payload 含 space?、source?、model?、directions[{title,angle,query,keywords,platforms}]）', '/digital-human-studio/industry-topics')
   registerGet('xiaocong_platform_media_status', '查询社媒采集任务列表或单条采集进度', '/digital-human-studio/platform-media', {
     space: { name: 'space', description: '可选：公司 ID', optional: true },
     id: { name: 'id', description: '可选：采集任务 id', optional: true },

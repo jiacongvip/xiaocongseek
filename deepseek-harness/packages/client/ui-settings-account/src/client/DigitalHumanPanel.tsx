@@ -18,6 +18,7 @@ import { DigitalHumanPublishTaskCenter } from './DigitalHumanPublishTaskCenter.t
 import { DigitalHumanVideoDownload } from './DigitalHumanVideoDownload.tsx'
 import { DigitalHumanIndustryHotboard, type WatchCreatorPayload } from './DigitalHumanIndustryHotboard.tsx'
 import { DigitalHumanCreatorWatchlist } from './DigitalHumanCreatorWatchlist.tsx'
+import { DigitalHumanTemplateCenter } from './DigitalHumanTemplateCenter.tsx'
 import { DigitalHumanCodeAnimStudio } from './DigitalHumanCodeAnimStudio.tsx'
 import { DigitalHumanImageStudio } from './DigitalHumanImageStudio.tsx'
 import { DigitalHumanRetroReview } from './DigitalHumanRetroReview.tsx'
@@ -44,6 +45,35 @@ const MODELS: Record<string, string[]> = {
   'xdh-audio': ['SPro', 'Pro', 'Max', 'NWMax'],
   'xdh-avatar-clone': ['VPro', 'Pro', 'Max', 'XPro'],
   'xdh-voice-clone': ['SPro', 'Pro', 'Max', 'NWMax'],
+}
+
+const AVATAR_MODEL_META: Record<string, { label: string; shortType: '视频数字人' | '照片数字人'; media: 'video' | 'image'; needsClone: boolean; desc: string }> = {
+  VPro: { label: 'VPro · 视频数字人（高清）', shortType: '视频数字人', media: 'video', needsClone: true, desc: '只能传视频克隆，口型自然、画质高' },
+  Pro: { label: 'Pro · 视频数字人（商业版）', shortType: '视频数字人', media: 'video', needsClone: true, desc: '只能传视频克隆，生成速度快' },
+  Max: { label: 'Max · 视频数字人（免克隆）', shortType: '视频数字人', media: 'video', needsClone: false, desc: '只能传视频，免形象克隆直接入库' },
+  XPro: { label: 'XPro · 照片数字人（免克隆）', shortType: '照片数字人', media: 'image', needsClone: false, desc: '只能传图片，免克隆全驱动照片数字人' },
+}
+
+function avatarModelMedia(code?: string): 'video' | 'image' {
+  return String(code || '').trim().toUpperCase().includes('XPRO') ? 'image' : 'video'
+}
+
+function avatarModelNeedsClone(code?: string): boolean {
+  const upper = String(code || '').trim().toUpperCase()
+  return !upper.includes('XPRO') && upper !== 'MAX'
+}
+
+function avatarModelMeta(code?: string) {
+  const key = String(code || '').trim()
+  if (AVATAR_MODEL_META[key]) return AVATAR_MODEL_META[key]
+  const media = avatarModelMedia(key)
+  return {
+    label: `${key || 'VPro'} · ${media === 'image' ? '照片数字人' : '视频数字人'}`,
+    shortType: media === 'image' ? '照片数字人' as const : '视频数字人' as const,
+    media,
+    needsClone: avatarModelNeedsClone(key),
+    desc: media === 'image' ? '只能传图片，全驱动照片数字人' : '只能传视频，视频数字人',
+  }
 }
 
 const PLACEHOLDERS: Record<string, string> = {
@@ -134,8 +164,10 @@ type DigitalHumanResource = {
   voice_id?: string
   name?: string
   cover_url?: string
+  coverUrl?: string
   preview_url?: string
   sample_url?: string
+  sampleUrl?: string
   download_url?: string
   model_code?: string
   platform_code?: string
@@ -351,7 +383,7 @@ function briefFilled(brief?: ClientBrief): boolean {
   return Object.values(normalizeBrief(brief)).some(value => value.trim() !== '')
 }
 
-type AppPage = 'home' | 'companies' | 'create' | 'works' | 'materials' | 'ip-assets' | 'calendar' | 'publish-packs' | 'video-download' | 'industry-hotboard' | 'creator-watchlist' | 'platform-accounts' | 'work-copy' | 'retro-review'
+type AppPage = 'home' | 'companies' | 'create' | 'works' | 'materials' | 'ip-assets' | 'calendar' | 'publish-packs' | 'video-download' | 'industry-hotboard' | 'creator-watchlist' | 'templates' | 'platform-accounts' | 'work-copy' | 'retro-review'
 
 const COMPANY_ACTIONS = [
   { id: 'archive', label: '档案' },
@@ -796,6 +828,28 @@ function formatBytes(size: number): string {
   return `${(size / (1024 * 1024)).toFixed(size < 10 * 1024 * 1024 ? 1 : 0)} MB`
 }
 
+/** 视频取帧的时间轴：mm:ss.s */
+function formatClock(seconds: number): string {
+  if (!Number.isFinite(seconds) || seconds < 0) return '00:00.0'
+  const whole = Math.floor(seconds)
+  const minutes = Math.floor(whole / 60)
+  const rest = whole % 60
+  const tenth = Math.floor((seconds - whole) * 10)
+  return `${String(minutes).padStart(2, '0')}:${String(rest).padStart(2, '0')}.${tenth}`
+}
+
+/** 桌面壳把拖进来的 File 还原成真实路径；浏览器里没有这个桥，返回空。 */
+function hostPathForFile(file: File): string {
+  try {
+    const bridge = (globalThis as {
+      __DSH_HOST_PATHS__?: { pathFor?: (file: File) => string }
+    }).__DSH_HOST_PATHS__
+    return String(bridge?.pathFor?.(file) || '')
+  } catch {
+    return ''
+  }
+}
+
 function formatTime(at: number): string {
   try {
     const date = new Date(at)
@@ -959,6 +1013,40 @@ function avatarResourceID(resource: DigitalHumanResource): string {
   return String(resource.resource_id || resource.model_id || '')
 }
 
+function avatarResourceMedia(resource: DigitalHumanResource): 'video' | 'image' {
+  if (avatarModelMedia(resource.model_code || resource.platform_code) === 'image') return 'image'
+  const rawSample = String(resource.sampleUrl || resource.sample_url || '').trim()
+  if (rawSample && isImageURL(rawSample) && !isVideoURL(rawSample)) return 'image'
+  return 'video'
+}
+
+function avatarMatchesModel(resource: DigitalHumanResource, targetModelCode?: string): boolean {
+  const target = String(targetModelCode || '').trim().toUpperCase()
+  if (!target) return true
+  const needMedia = avatarModelMedia(target)
+  const actualMedia = avatarResourceMedia(resource)
+  if (actualMedia !== needMedia) return false
+  if (needMedia === 'image') return true
+  if (target === 'MAX') return true
+  const resModel = String(resource.model_code || resource.platform_code || '').trim().toUpperCase()
+  return !resModel || resModel === target
+}
+
+function avatarRemotePublicUrl(resource: DigitalHumanResource | null | undefined, media: 'video' | 'image'): string {
+  if (!resource) return ''
+  const candidates = media === 'image'
+    ? [resource.coverUrl, resource.sampleUrl, resource.cover_url, resource.sample_url, resource.preview_url]
+    : [resource.sampleUrl, resource.sample_url, resource.download_url]
+  for (const raw of candidates) {
+    const url = String(raw || '').trim()
+    if (!/^https?:\/\//i.test(url)) continue
+    if (media === 'image' && isVideoURL(url)) continue
+    if (media === 'video' && isImageURL(url)) continue
+    return url
+  }
+  return ''
+}
+
 function voiceResourceID(resource: DigitalHumanResource): string {
   return String(resource.voice_id || resource.resource_id || '')
 }
@@ -992,7 +1080,43 @@ export function DigitalHumanPanel({ sendToChat, askAi }: { sendToChat?: SendToCh
   const [voiceId, setVoiceId] = useState('')
   const [ratio, setRatio] = useState('9:16')
   const [busy, setBusy] = useState(false)
+  const [aiHandoffBusy, setAiHandoffBusy] = useState(false)
   const [error, setError] = useState('')
+  const [assetRecovery, setAssetRecovery] = useState<{
+    code: string
+    message: string
+    assetId?: string
+    retryAfterSec?: number
+    kind: 'voice' | 'avatar'
+  } | null>(null)
+  const [assetRepairBusy, setAssetRepairBusy] = useState(false)
+  const checkAssetRepair = async (assetId: string) => {
+    if (!assetId || assetRepairBusy) return
+    setAssetRepairBusy(true)
+    try {
+      const res = await fetch('/digital-human-studio/digital-human/asset-repair', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ asset_id: assetId, action: 'status' }),
+      })
+      const data = await res.json().catch(() => null)
+      const bindings: any[] = Array.isArray(data?.data?.bindings) ? data.data.bindings : []
+      if (bindings.some((b: any) => b?.status === 'ready')) {
+        setAssetRecovery(null)
+        setError('')
+        notify('资产已同步就绪，可直接点击提交重试')
+      } else if (bindings.some((b: any) => b?.status === 'cloning')) {
+        notify('仍在后台同步中，请稍等几秒再查')
+      } else {
+        const failMsg = bindings.find((b: any) => b?.last_error)?.last_error
+        notify(failMsg ? `修复失败：${failMsg}` : '尚未同步完成，可稍后再试或重新克隆')
+      }
+    } catch (e: any) {
+      notify(e?.message || '查询修复进度失败')
+    } finally {
+      setAssetRepairBusy(false)
+    }
+  }
   const [taskId, setTaskId] = useState('')
   const [task, setTask] = useState<TaskStatus | null>(null)
   const [artifacts, setArtifacts] = useState<Artifact[]>([])
@@ -1019,6 +1143,7 @@ export function DigitalHumanPanel({ sendToChat, askAi }: { sendToChat?: SendToCh
   const [restyleOpen, setRestyleOpen] = useState(false)
   /** IP 资产页子标签（数字人形象 / 克隆音色）与独立克隆弹窗 */
   const [ipTab, setIpTab] = useState<'avatars' | 'voices'>('avatars')
+  const [ipDrop, setIpDrop] = useState<'' | 'avatars' | 'voices'>('')
   const [cloneModalKind, setCloneModalKind] = useState<null | 'xdh-avatar-clone' | 'xdh-voice-clone'>(null)
   const [cloneModelCode, setCloneModelCode] = useState('VPro')
   const [cloneModalBusy, setCloneModalBusy] = useState(false)
@@ -1030,6 +1155,7 @@ export function DigitalHumanPanel({ sendToChat, askAi }: { sendToChat?: SendToCh
   const [restyleError, setRestyleError] = useState('')
   const [restyleImages, setRestyleImages] = useState<string[]>([])
   const [restyleSaved, setRestyleSaved] = useState<Record<string, boolean>>({})
+  const [restyleAvatarBusy, setRestyleAvatarBusy] = useState('')
   /** 自己上传的人物照片（data URL）；空 = 用当前形象的封面 */
   const [restylePerson, setRestylePerson] = useState('')
   const [restylePersonName, setRestylePersonName] = useState('')
@@ -1050,6 +1176,8 @@ export function DigitalHumanPanel({ sendToChat, askAi }: { sendToChat?: SendToCh
   const [appPage, setAppPage] = useState<AppPage>('home')
   const [packHistoryId, setPackHistoryId] = useState('')
   const [companyOpen, setCompanyOpen] = useState(false)
+  const [titlePickOpen, setTitlePickOpen] = useState(false)
+  const titlePickRef = useRef<HTMLDivElement | null>(null)
   const [companyQuery, setCompanyQuery] = useState('')
   const [materials, setMaterials] = useState<StudioMaterial[]>([])
   const [materialsRoot, setMaterialsRoot] = useState('')
@@ -1063,10 +1191,11 @@ export function DigitalHumanPanel({ sendToChat, askAi }: { sendToChat?: SendToCh
   const [selectedMaterial, setSelectedMaterial] = useState<StudioMaterial | null>(null)
   const [dropSlot, setDropSlot] = useState<MaterialSlotId | ''>('')
   const [materialSlot, setMaterialSlot] = useState<MaterialSlotId | 'all'>('all')
-  const [workKind, setWorkKind] = useState<'all' | 'video' | 'avatar' | 'audio' | 'image'>('all')
+  const [workKind, setWorkKind] = useState<'video' | 'avatar' | 'audio' | 'image'>('video')
   const [workQuery, setWorkQuery] = useState('')
   const [workImporting, setWorkImporting] = useState(false)
   const [workDeleting, setWorkDeleting] = useState('')
+  const [workEditing, setWorkEditing] = useState('')
   const [copyOpen, setCopyOpen] = useState<RecentTask | null>(null)
   const [copyBusy, setCopyBusy] = useState('')
   const [copyError, setCopyError] = useState('')
@@ -1423,6 +1552,28 @@ export function DigitalHumanPanel({ sendToChat, askAi }: { sendToChat?: SendToCh
   }
 
   /** 删一条成片：连带磁盘文件一起删；被排期引用的会被后端拦下来并给出原因。 */
+  /** 去剪辑：把这条视频原片放进剪映草稿，剪完导出再走「导入成品」回成片库。 */
+  const sendWorkToEdit = async (item: RecentTask) => {
+    if (workEditing) return
+    setWorkEditing(item.id)
+    setWorkNotice('正在建剪辑草稿…')
+    try {
+      const response = await fetch('/digital-human-studio/works/edit', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ space: spaceId, id: item.id }),
+      })
+      const data = await response.json().catch(() => ({} as Record<string, unknown>))
+      if (!response.ok || data.success === false) throw new Error(String(data.error || '去剪辑失败'))
+      const folder = String(data.folder || '').trim()
+      setWorkNotice(`已放进剪辑草稿${data.draft_id ? `（${data.draft_id}）` : ''}，打开剪辑台继续剪，导出 mp4 后点「导入成品」回成片库${folder ? '' : '；剪辑台里看不到就去「档案」填剪映目录'}`)
+    } catch (reason) {
+      setWorkNotice(reason instanceof Error ? reason.message : '去剪辑失败')
+    } finally {
+      setWorkEditing('')
+    }
+  }
+
   const deleteWork = async (item: RecentTask) => {
     const title = item.title || kindLabel(item.kind)
     if (!window.confirm(`删除「${title}」？视频/图片文件会一起删掉，删除后不能恢复。`)) return
@@ -1465,6 +1616,28 @@ export function DigitalHumanPanel({ sendToChat, askAi }: { sendToChat?: SendToCh
       setWorkDeleting('')
     }
   }
+
+  // 换页/换公司后把菜单收掉，别跟着带到下一个工作台
+  useEffect(() => {
+    setTitlePickOpen(false)
+  }, [appPage, spaceId])
+
+  // 标题里的公司菜单：点外面或按 Esc 收起
+  useEffect(() => {
+    if (!titlePickOpen) return
+    const onPointerDown = (event: MouseEvent) => {
+      if (!titlePickRef.current?.contains(event.target as Node)) setTitlePickOpen(false)
+    }
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') setTitlePickOpen(false)
+    }
+    document.addEventListener('mousedown', onPointerDown)
+    document.addEventListener('keydown', onKeyDown)
+    return () => {
+      document.removeEventListener('mousedown', onPointerDown)
+      document.removeEventListener('keydown', onKeyDown)
+    }
+  }, [titlePickOpen])
 
   /** 进成片页：先补登记漏登记的成品（幂等，每个公司一次），再从服务端拉一次最新列表，
    *  并在页面停留/切回窗口时自动同步（AI 写完文案、画完封面或渲染完视频后直接生效，不用手动刷新）。 */
@@ -1556,6 +1729,65 @@ export function DigitalHumanPanel({ sendToChat, askAi }: { sendToChat?: SendToCh
   const [uploadStatus, setUploadStatus] = useState<{ configured: boolean; host?: string; error?: string } | null>(null)
   const [uploading, setUploading] = useState(false)
   const [uploadError, setUploadError] = useState('')
+  const [sampleKind, setSampleKind] = useState<'image' | 'video' | 'audio' | ''>('')
+  const [framePick, setFramePick] = useState<{ file: File; url: string } | null>(null)
+  const [frameDuration, setFrameDuration] = useState(0)
+  const [frameTime, setFrameTime] = useState(0)
+  const [frameBusy, setFrameBusy] = useState(false)
+  const frameVideoRef = useRef<HTMLVideoElement | null>(null)
+  const framePickRef = useRef<{ file: File; url: string } | null>(null)
+  const [audioPick, setAudioPick] = useState<{ file: File; path: string; url: string } | null>(null)
+  const [audioDuration, setAudioDuration] = useState(0)
+  const [audioStart, setAudioStart] = useState(0)
+  const [audioBusy, setAudioBusy] = useState(false)
+  const audioVideoRef = useRef<HTMLVideoElement | null>(null)
+  const audioPickRef = useRef<{ file: File; path: string; url: string } | null>(null)
+
+  const closeFramePick = useCallback(() => {
+    const stale = framePickRef.current?.url
+    framePickRef.current = null
+    setFramePick(null)
+    setFrameDuration(0)
+    setFrameTime(0)
+    // 先让 <video> 卸载，再回收 blob，避免关闭瞬间闪一下解码错误
+    if (stale) window.setTimeout(() => URL.revokeObjectURL(stale), 800)
+  }, [])
+
+  const openFramePick = (file: File) => {
+    if (framePickRef.current) URL.revokeObjectURL(framePickRef.current.url)
+    const next = { file, url: URL.createObjectURL(file) }
+    framePickRef.current = next
+    setUploadError('')
+    setFrameDuration(0)
+    setFrameTime(0)
+    setFramePick(next)
+  }
+
+  const closeAudioPick = useCallback(() => {
+    const stale = audioPickRef.current?.url
+    audioPickRef.current = null
+    setAudioPick(null)
+    setAudioDuration(0)
+    setAudioStart(0)
+    if (stale) window.setTimeout(() => URL.revokeObjectURL(stale), 800)
+  }, [])
+
+  const openAudioPick = (file: File): boolean => {
+    const path = hostPathForFile(file)
+    if (audioPickRef.current) URL.revokeObjectURL(audioPickRef.current.url)
+    const next = { file, path, url: URL.createObjectURL(file) }
+    audioPickRef.current = next
+    setUploadError('')
+    setAudioDuration(0)
+    setAudioStart(0)
+    setAudioPick(next)
+    return true
+  }
+
+  useEffect(() => () => {
+    if (framePickRef.current) URL.revokeObjectURL(framePickRef.current.url)
+    if (audioPickRef.current) URL.revokeObjectURL(audioPickRef.current.url)
+  }, [])
   const [toast, setToast] = useState('')
   const toastTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined)
   const savedToLibrary = useRef<Set<string>>(new Set())
@@ -1634,7 +1866,11 @@ export function DigitalHumanPanel({ sendToChat, askAi }: { sendToChat?: SendToCh
   }, [])
 
   const applyLibraryDefaults = useCallback((avatars: DigitalHumanResource[], voices: DigitalHumanResource[]) => {
-    const avatar = avatars.find(item => Number(item.is_default) === 1) || avatars[0]
+    const preferred = avatars.find(item => Number(item.is_default) === 1) || avatars[0]
+    const targetModel = preferred?.model_code || 'VPro'
+    const avatar = (preferred && avatarMatchesModel(preferred, targetModel))
+      ? preferred
+      : avatars.find(item => avatarMatchesModel(item, targetModel)) || null
     const voice = voices.find(item => Number(item.is_default) === 1) || voices[0]
     if (avatar) {
       setSelectedAvatar(avatar)
@@ -2028,14 +2264,19 @@ export function DigitalHumanPanel({ sendToChat, askAi }: { sendToChat?: SendToCh
     }
   }, [selectCompany, loadResources])
 
-  const openCloneModal = useCallback((target: 'xdh-avatar-clone' | 'xdh-voice-clone') => {
+  const openCloneModal = useCallback((target: 'xdh-avatar-clone' | 'xdh-voice-clone', presetModel?: string) => {
+    closeFramePick()
+    closeAudioPick()
     setName('')
     setSampleUrl('')
+    setSampleKind('')
     setUploadError('')
     setCloneModalError('')
-    setCloneModelCode(target === 'xdh-voice-clone' ? (MODELS['xdh-voice-clone']?.[0] || 'SPro') : (MODELS['xdh-avatar-clone']?.[0] || 'VPro'))
+    const allowed = MODELS[target] || []
+    const fallback = target === 'xdh-voice-clone' ? (allowed[0] || 'SPro') : (allowed[0] || 'VPro')
+    setCloneModelCode(presetModel && allowed.includes(presetModel) ? presetModel : fallback)
     setCloneModalKind(target)
-  }, [])
+  }, [closeFramePick, closeAudioPick])
 
   const openRestyleStudio = useCallback((avatar?: DigitalHumanResource | null) => {
     if (avatar) {
@@ -2602,6 +2843,88 @@ export function DigitalHumanPanel({ sendToChat, askAi }: { sendToChat?: SendToCh
     }
   }, [])
 
+  const useRestyleAsAvatar = useCallback(async (url: string) => {
+    if (!url || restyleAvatarBusy) return
+    setRestyleAvatarBusy(url)
+    setRestyleError('')
+    try {
+      const blob = await fetch(url).then((response) => {
+        if (!response.ok) throw new Error('这张图下载失败，先点「打开原图」再保存')
+        return response.blob()
+      })
+      const file = new File([blob], `换装形象-${Date.now()}.png`, { type: blob.type || 'image/png' })
+      const uploadResponse = await fetch('/digital-human-studio/upload/file', {
+        method: 'POST',
+        headers: {
+          'content-type': file.type || 'image/png',
+          'x-file-name': encodeURIComponent(file.name),
+        },
+        body: file,
+      })
+      const uploaded = await uploadResponse.json().catch(() => null) as { success?: boolean; url?: string; error?: string } | null
+      if (!uploadResponse.ok || uploaded?.success === false || !uploaded?.url) {
+        throw new Error(uploaded?.error || '形象图片上传失败')
+      }
+      const baseName = (restylePersonName || selectedAvatar?.name || '数字人').replace(/\.[^.]+$/, '')
+      const saved = await saveLibraryAsset(
+        'avatar',
+        `xpro-${Date.now()}`,
+        `${baseName}·换装`,
+        'XPro',
+        uploaded.url,
+        uploaded.url,
+      )
+      if (!saved) throw new Error('保存数字人形象失败')
+      setAvatarId(avatarResourceID(saved))
+      setSelectedAvatar(saved)
+      setModelCode('XPro')
+      setKind('xdh-avatar-video')
+      setAppPage('create')
+      setWorkspace('create')
+      setRestyleOpen(false)
+      notify(`已设为数字人形象「${baseName}·换装」，可以直接去拍视频`)
+    } catch (error: any) {
+      setRestyleError(error?.message || '设为数字人形象失败')
+    } finally {
+      setRestyleAvatarBusy('')
+    }
+  }, [restyleAvatarBusy, restylePersonName, selectedAvatar, saveLibraryAsset, notify])
+
+  const [deletingResourceId, setDeletingResourceId] = useState('')
+  const deleteLocalResource = useCallback(async (type: 'avatar' | 'voice', id: string, label: string) => {
+    if (!id || deletingResourceId) return
+    const kindName = type === 'voice' ? '克隆音色' : '数字人形象'
+    if (!window.confirm(`确定删除${kindName}「${label}」？删除后将从当前公司资源库移除。`)) return
+    setDeletingResourceId(`${type}:${id}`)
+    try {
+      const response = await fetch('/digital-human-studio/digital-human/resources', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ action: 'delete', type, id }),
+      })
+      const value = await response.json().catch(() => null)
+      if (!response.ok || value?.success === false) throw new Error(value?.error || `删除${kindName}失败`)
+      const nextAvatars: DigitalHumanResource[] = Array.isArray(value?.avatars) ? value.avatars : []
+      const nextVoices: DigitalHumanResource[] = Array.isArray(value?.voices) ? value.voices : []
+      setResources({ avatars: nextAvatars, voices: nextVoices })
+      if (type === 'avatar' && avatarId === id) {
+        const fallback = nextAvatars.find(item => Number(item.is_default) === 1) || nextAvatars[0] || null
+        setSelectedAvatar(fallback)
+        setAvatarId(fallback ? avatarResourceID(fallback) : '')
+      }
+      if (type === 'voice' && voiceId === id) {
+        const fallback = nextVoices.find(item => Number(item.is_default) === 1) || nextVoices[0] || null
+        setSelectedVoice(fallback)
+        setVoiceId(fallback ? voiceResourceID(fallback) : '')
+      }
+      notify(`已删除${kindName}「${label}」`)
+    } catch (e: any) {
+      notify(e?.message || `删除${kindName}失败`)
+    } finally {
+      setDeletingResourceId('')
+    }
+  }, [deletingResourceId, avatarId, voiceId])
+
   const uploadLocalFile = async (file: File) => {
     setUploading(true)
     setUploadError('')
@@ -2618,6 +2941,7 @@ export function DigitalHumanPanel({ sendToChat, askAi }: { sendToChat?: SendToCh
       if (!response.ok || value?.success === false) throw new Error(value?.error || '上传失败')
       const url = String(value.url || '')
       setSampleUrl(url)
+      setSampleKind(file.type.startsWith('image/') ? 'image' : file.type.startsWith('video/') ? 'video' : file.type.startsWith('audio/') ? 'audio' : '')
       notify('已上传，公网地址已回填')
       return url
     } catch (e: any) {
@@ -2625,6 +2949,267 @@ export function DigitalHumanPanel({ sendToChat, askAi }: { sendToChat?: SendToCh
       return ''
     } finally {
       setUploading(false)
+    }
+  }
+
+  /** 克隆/添加素材入口：严格按模型类型区分（视频数字人只能传视频，XPro 照片数字人只能传图片或从视频截一帧）。 */
+  const handleClonePick = (file: File, target: 'xdh-avatar-clone' | 'xdh-voice-clone') => {
+    setUploadError('')
+    setCloneModalError('')
+    const baseName = (file.name || '').replace(/\.[^.]+$/, '').trim().slice(0, 24)
+    if (baseName) setName(previous => previous.trim() ? previous : baseName)
+    const fileName = file.name || ''
+    const isAudio = file.type.startsWith('audio/') || /\.(mp3|wav|m4a|aac|ogg|flac)$/i.test(fileName)
+    const isImage = file.type.startsWith('image/') || /\.(png|jpe?g|webp|gif|bmp|avif)$/i.test(fileName)
+    const isVideo = file.type.startsWith('video/') || /\.(mp4|mov|m4v|webm|mkv|avi)$/i.test(fileName)
+    if (target === 'xdh-voice-clone') {
+      if (isVideo) {
+        openAudioPick(file)
+        return
+      }
+      if (!isAudio) {
+        setUploadError('音色克隆要选录音，或选一段带人声的视频；视频会自动提取音轨。')
+        return
+      }
+      void uploadLocalFile(file)
+      return
+    }
+    const needMedia = avatarModelMedia(cloneModelCode)
+    if (needMedia === 'image') {
+      if (isImage) {
+        void uploadLocalFile(file)
+        return
+      }
+      if (isVideo) {
+        openFramePick(file)
+        return
+      }
+      setUploadError('XPro 是照片数字人，只能上传图片（jpg / png / webp），或拖入视频从中截一帧作为照片。')
+      return
+    }
+    if (isVideo) {
+      if (file.size > 200 * 1024 * 1024) {
+        setUploadError('视频超过 200MB 上限，请先压缩后再上传。')
+        return
+      }
+      void uploadLocalFile(file)
+      return
+    }
+    if (isImage) {
+      setUploadError(`${cloneModelCode} 是视频数字人，只能上传视频（mp4 / mov），不能上传图片。如需用照片做数字人，请先在上方切换模型为 XPro。`)
+      return
+    }
+    setUploadError(`${cloneModelCode} 是视频数字人，请上传 mp4 / mov 视频文件。`)
+  }
+
+  /** 空状态直接拖文件：先打开对应克隆弹窗，再把文件交给同一套选择/取帧/提音逻辑。 */
+  const openCloneWithFile = (file: File, target: 'xdh-avatar-clone' | 'xdh-voice-clone') => {
+    openCloneModal(target)
+    handleClonePick(file, target)
+  }
+
+  const captureFrame = async () => {
+    const video = frameVideoRef.current
+    if (!video || !framePick) return
+    if (!video.videoWidth || !video.videoHeight) {
+      setUploadError('视频还在加载，等画面出来再取帧。')
+      return
+    }
+    setFrameBusy(true)
+    setUploadError('')
+    try {
+      video.pause()
+      const target = Math.min(Math.max(0, frameTime), Number.isFinite(video.duration) ? video.duration : frameTime)
+      if (Math.abs(video.currentTime - target) > 0.02) {
+        await new Promise<void>(resolve => {
+          let settled = false
+          const done = () => {
+            if (settled) return
+            settled = true
+            video.removeEventListener('seeked', done)
+            resolve()
+          }
+          video.addEventListener('seeked', done)
+          video.currentTime = target
+          window.setTimeout(done, 1200)
+        })
+      }
+      const canvas = document.createElement('canvas')
+      canvas.width = video.videoWidth
+      canvas.height = video.videoHeight
+      const context = canvas.getContext('2d')
+      if (!context) throw new Error('当前环境不支持截帧')
+      context.drawImage(video, 0, 0, canvas.width, canvas.height)
+      const blob = await new Promise<Blob | null>(resolve => canvas.toBlob(resolve, 'image/jpeg', 0.92))
+      if (!blob) throw new Error('截帧失败，换一帧再试。')
+      const frameFile = new File([blob], `digital-human-frame-${Date.now()}.jpg`, { type: 'image/jpeg' })
+      closeFramePick()
+      await uploadLocalFile(frameFile)
+    } catch (e: any) {
+      setUploadError(e?.message || '截帧失败，换一帧再试。')
+    } finally {
+      setFrameBusy(false)
+    }
+  }
+
+  const cloneFromWholeVideo = async () => {
+    if (!framePick) return
+    if (framePick.file.size > 200 * 1024 * 1024) {
+      setUploadError('整段视频超过 200MB，先压缩，或直接取一帧用图片克隆。')
+      return
+    }
+    const file = framePick.file
+    closeFramePick()
+    await uploadLocalFile(file)
+  }
+
+  /** 在浏览器端直接用 Web Audio API 解码视频音轨、裁剪并编码成单声道 24kHz 16-bit WAV（无需上传整段大视频，也不依赖后端重启）。 */
+  const extractWavBlobInBrowser = async (
+    file: File,
+    startSec: number,
+    durationSec: number,
+  ): Promise<{ blob: Blob; duration: number }> => {
+    const AudioCtx = (window.AudioContext || (window as any).webkitAudioContext) as typeof AudioContext | undefined
+    if (!AudioCtx) throw new Error('浏览器不支持 Web Audio 解码')
+    const arrayBuffer = await file.arrayBuffer()
+    const ctx = new AudioCtx()
+    let decoded: AudioBuffer
+    try {
+      decoded = await ctx.decodeAudioData(arrayBuffer.slice(0))
+    } finally {
+      await ctx.close().catch(() => {})
+    }
+    const safeStart = Math.max(0, Math.min(startSec, Math.max(0, decoded.duration - 0.5)))
+    const actualDuration = Math.min(durationSec, Math.max(0, decoded.duration - safeStart))
+    if (actualDuration < 1) throw new Error('视频里没有可提取的有效人声片段')
+    const targetRate = 24000
+    const frameCount = Math.max(1, Math.ceil(actualDuration * targetRate))
+    const offline = new OfflineAudioContext(1, frameCount, targetRate)
+    const src = offline.createBufferSource()
+    src.buffer = decoded
+    src.connect(offline.destination)
+    src.start(0, safeStart, actualDuration)
+    const rendered = await offline.startRendering()
+    const samples = rendered.getChannelData(0)
+    const dataBytes = samples.length * 2
+    const wav = new ArrayBuffer(44 + dataBytes)
+    const view = new DataView(wav)
+    const writeStr = (offset: number, str: string) => {
+      for (let i = 0; i < str.length; i++) view.setUint8(offset + i, str.charCodeAt(i))
+    }
+    writeStr(0, 'RIFF')
+    view.setUint32(4, 36 + dataBytes, true)
+    writeStr(8, 'WAVE')
+    writeStr(12, 'fmt ')
+    view.setUint32(16, 16, true)
+    view.setUint16(20, 1, true) // PCM
+    view.setUint16(22, 1, true) // mono
+    view.setUint32(24, targetRate, true)
+    view.setUint32(28, targetRate * 2, true)
+    view.setUint16(32, 2, true)
+    view.setUint16(34, 16, true)
+    writeStr(36, 'data')
+    view.setUint32(40, dataBytes, true)
+    let offset = 44
+    for (let i = 0; i < samples.length; i++, offset += 2) {
+      const s = Math.max(-1, Math.min(1, samples[i]))
+      view.setInt16(offset, s < 0 ? s * 0x8000 : s * 0x7fff, true)
+    }
+    return { blob: new Blob([wav], { type: 'audio/wav' }), duration: actualDuration }
+  }
+
+  const extractVoiceFromVideo = async () => {
+    if (!audioPick) return
+    const available = audioDuration > 0 ? Math.max(0, audioDuration - audioStart) : 300
+    const duration = Math.min(300, Math.max(1, available))
+    if (audioDuration > 0 && duration < 3) {
+      setUploadError('这段声音不到 3 秒，实在太短了。换一段至少 3 秒以上的清晰人声视频。')
+      return
+    }
+    const current = audioPick
+    setAudioBusy(true)
+    setUploadError('')
+    try {
+      if (!current.path) {
+        // 浏览器模式（如微信拖入/选择视频）：优先在浏览器本地提取单声道 WAV，再通过 /upload/file 上传小音频，
+        // 彻底避免上传整段大视频导致「请求内容过大」，且无需重启 3080 后端即可生效。
+        try {
+          const { blob, duration: extractedDur } = await extractWavBlobInBrowser(current.file, audioStart, duration)
+          const baseName = (current.file.name || 'voice').replace(/\.[^.]+$/, '')
+          const wavFile = new File([blob], `${baseName}-voice.wav`, { type: 'audio/wav' })
+          const uploadRes = await fetch('/digital-human-studio/upload/file', {
+            method: 'POST',
+            headers: {
+              'content-type': 'audio/wav',
+              'x-file-name': encodeURIComponent(wavFile.name),
+            },
+            body: wavFile,
+            signal: AbortSignal.timeout(180000),
+          })
+          const uploadVal = await uploadRes.json().catch(() => null)
+          if (!uploadRes.ok || uploadVal?.success === false) {
+            throw new Error(uploadVal?.error || uploadVal?.message || '上传提取的音频失败')
+          }
+          const url = String(uploadVal?.url || '').trim()
+          if (!url) throw new Error('音频上传完成，但未返回公网地址')
+          setSampleUrl(url)
+          setSampleKind('audio')
+          closeAudioPick()
+          notify(`已从视频提取 ${Math.round(extractedDur)} 秒音频，可以开始克隆音色`)
+          return
+        } catch (browserErr: any) {
+          // 如果视频音频编码浏览器解不开（如罕见编码），再回退到后端二进制提取接口
+          if (current.file.size > 200 * 1024 * 1024) {
+            throw new Error('视频文件超过 200MB 上限，请先裁剪后再上传')
+          }
+          const fallbackRes = await fetch(
+            `/digital-human-studio/media/extract-audio?start=${encodeURIComponent(String(audioStart))}&duration=${encodeURIComponent(String(duration))}`,
+            {
+              method: 'POST',
+              headers: {
+                'content-type': current.file.type || 'video/mp4',
+                'x-file-name': encodeURIComponent(current.file.name || 'video.mp4'),
+              },
+              body: current.file,
+              signal: AbortSignal.timeout(180000),
+            },
+          )
+          const fallbackVal = await fallbackRes.json().catch(() => null)
+          if (!fallbackRes.ok || fallbackVal?.success === false) {
+            throw new Error(fallbackVal?.error || fallbackVal?.message || browserErr?.message || '从视频提取音频失败')
+          }
+          const url = String(fallbackVal?.url || '').trim()
+          if (!url) throw new Error('提取完成，但没有拿到音频地址')
+          setSampleUrl(url)
+          setSampleKind('audio')
+          closeAudioPick()
+          notify(`已从视频提取 ${Math.round(Number(fallbackVal?.duration || duration))} 秒音频，可以开始克隆音色`)
+          return
+        }
+      }
+      const response = await fetch('/digital-human-studio/media/extract-audio', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({
+          path: current.path,
+          start: audioStart,
+          duration,
+        }),
+        signal: AbortSignal.timeout(180000),
+      })
+      const value = await response.json().catch(() => null)
+      if (!response.ok || value?.success === false) throw new Error(value?.error || value?.message || '从视频提取音频失败')
+      const url = String(value?.url || '').trim()
+      if (!url) throw new Error('提取完成，但没有拿到音频地址')
+      setSampleUrl(url)
+      setSampleKind('audio')
+      closeAudioPick()
+      const seconds = Number(value?.duration || duration)
+      notify(`已从视频提取 ${Math.round(seconds)} 秒音频，可以开始克隆音色`)
+    } catch (e: any) {
+      setUploadError(e?.message || '从视频提取音频失败')
+    } finally {
+      setAudioBusy(false)
     }
   }
 
@@ -2688,11 +3273,73 @@ export function DigitalHumanPanel({ sendToChat, askAi }: { sendToChat?: SendToCh
         body.text = text
       }
       if (isVideo) {
+        const needMedia = avatarModelMedia(modelCode)
         if (selectedAvatar) {
+          if (!avatarMatchesModel(selectedAvatar, modelCode)) {
+            const actualMedia = avatarResourceMedia(selectedAvatar)
+            return setError(`当前模型 ${modelCode}（${avatarModelMeta(modelCode).shortType}）与所选形象「${selectedAvatar.name || avatarResourceID(selectedAvatar)}」（${actualMedia === 'image' ? '照片' : '视频'}${selectedAvatar.model_code ? `·${selectedAvatar.model_code}` : ''}）不匹配，请重新选择或添加对应形象。`)
+          }
           if (selectedAvatar.local_id) body.selected_avatar_local_id = selectedAvatar.local_id
           body.selected_avatar_model_id = avatarResourceID(selectedAvatar)
+          if (needMedia === 'image') {
+            let remoteImg = avatarRemotePublicUrl(selectedAvatar, 'image')
+            if (!remoteImg) {
+              const localImg = avatarCoverSrc(selectedAvatar) || avatarSampleSrc(selectedAvatar)
+              if (localImg && canShowImage(localImg)) {
+                try {
+                  setBusy(true)
+                  notify('正在自动同步形象照片到公网…')
+                  const imgRes = await fetch(localImg)
+                  if (!imgRes.ok) throw new Error('读取本地形象照片失败')
+                  const blob = await imgRes.blob()
+                  const ext = blob.type.includes('png') ? 'png' : 'jpg'
+                  const file = new File([blob], `avatar-${avatarResourceID(selectedAvatar)}.${ext}`, { type: blob.type || 'image/png' })
+                  const upRes = await fetch('/digital-human-studio/upload/file', {
+                    method: 'POST',
+                    headers: {
+                      'content-type': file.type,
+                      'x-file-name': encodeURIComponent(file.name),
+                    },
+                    body: file,
+                  })
+                  const upVal = await upRes.json().catch(() => null)
+                  if (!upRes.ok || upVal?.success === false || !upVal?.url) {
+                    throw new Error(upVal?.error || '上传形象照片到公网失败')
+                  }
+                  remoteImg = String(upVal.url).trim()
+                  const updated = await saveLibraryAsset(
+                    'avatar',
+                    avatarResourceID(selectedAvatar),
+                    selectedAvatar.name || `形象 ${avatarResourceID(selectedAvatar)}`,
+                    selectedAvatar.model_code || 'XPro',
+                    remoteImg,
+                    remoteImg,
+                  )
+                  if (updated) setSelectedAvatar(updated)
+                } catch (e: any) {
+                  setBusy(false)
+                  return setError(e?.message || '自动上传形象照片失败，请重新上传照片添加 XPro 形象。')
+                } finally {
+                  setBusy(false)
+                }
+              }
+            }
+            if (!remoteImg) {
+              return setError('当前 XPro 照片形象缺少公网图片地址，请重新上传照片添加 XPro 形象。')
+            }
+            body.img_url = remoteImg
+            body.cover_url = remoteImg
+          } else if (modelCode.toUpperCase() === 'MAX') {
+            const remoteVideo = avatarRemotePublicUrl(selectedAvatar, 'video')
+            if (remoteVideo) {
+              body.video_url = remoteVideo
+              body.sample_url = remoteVideo
+            }
+          }
         } else if (avatarId.trim()) {
           body.selected_avatar_model_id = avatarId.trim()
+        } else {
+          return setError(`请先选择一个${avatarModelMeta(modelCode).shortType}形象`)
         }
         if (selectedVoice) {
           if (selectedVoice.local_id) body.selected_voice_local_id = selectedVoice.local_id
@@ -2756,7 +3403,7 @@ export function DigitalHumanPanel({ sendToChat, askAi }: { sendToChat?: SendToCh
       const coverUrl = selectedAvatar?.cover_url || selectedAvatar?.preview_url
         const audioBody: Record<string, unknown> = {
           model: 'xdh-audio',
-          model_code: modelCode === 'VPro' || modelCode === 'XPro' ? 'Pro' : modelCode,
+          model_code: selectedVoice?.model_code || (modelCode === 'VPro' || modelCode === 'XPro' ? 'Pro' : modelCode),
           text,
         }
         if (body.selected_voice_local_id) audioBody.selected_voice_local_id = body.selected_voice_local_id
@@ -2777,7 +3424,20 @@ export function DigitalHumanPanel({ sendToChat, askAi }: { sendToChat?: SendToCh
             signal: AbortSignal.timeout(120000),
         })
           const audioValue = await audioResponse.json().catch(() => null)
-        if (!audioResponse.ok || audioValue?.success === false) throw new Error(audioValue?.error || audioValue?.message || '创建配音任务失败')
+        if (!audioResponse.ok || audioValue?.success === false) {
+          const code = String(audioValue?.code || '')
+          if (code === 'ASSET_RECLONING' || code === 'ASSET_LEGACY_NO_SOURCE') {
+            setAssetRecovery({
+              code,
+              message: String(audioValue?.error || audioValue?.message || '音色需要修复'),
+              assetId: String(audioValue?.asset_id || ''),
+              retryAfterSec: Number(audioValue?.retry_after_sec) || 15,
+              kind: 'voice',
+            })
+            setError(String(audioValue?.error || audioValue?.message || '音色需要修复'))
+          }
+          throw new Error(audioValue?.error || audioValue?.message || '创建配音任务失败')
+        }
         const audioTaskId = String(audioValue.task_id || audioValue.id || '')
         if (!audioTaskId) throw new Error('配音接口未返回任务 ID')
           replaceRailTask(resolveTaskId(localId), audioTaskId, {
@@ -2797,6 +3457,7 @@ export function DigitalHumanPanel({ sendToChat, askAi }: { sendToChat?: SendToCh
       }
     setBusy(true)
     setPendingVideo(null)
+    setAssetRecovery(null)
     try {
       const response = await fetch('/digital-human-studio/digital-human/create', {
         method: 'POST',
@@ -2804,7 +3465,19 @@ export function DigitalHumanPanel({ sendToChat, askAi }: { sendToChat?: SendToCh
         body: JSON.stringify(body),
       })
       const value = await response.json()
-      if (!response.ok || value?.success === false) throw new Error(value?.error || value?.message || '创建任务失败')
+      if (!response.ok || value?.success === false) {
+        const code = String(value?.code || '')
+        if (code === 'ASSET_RECLONING' || code === 'ASSET_LEGACY_NO_SOURCE') {
+          setAssetRecovery({
+            code,
+            message: String(value?.error || value?.message || '资产需要修复'),
+            assetId: String(value?.asset_id || ''),
+            retryAfterSec: Number(value?.retry_after_sec) || (kind === 'xdh-audio' ? 15 : 45),
+            kind: kind === 'xdh-audio' ? 'voice' : 'avatar',
+          })
+        }
+        throw new Error(value?.error || value?.message || '创建任务失败')
+      }
       const id = String(value.task_id || value.id || '')
       if (!id) throw new Error('接口未返回任务 ID')
       setTaskId(id)
@@ -2825,16 +3498,53 @@ export function DigitalHumanPanel({ sendToChat, askAi }: { sendToChat?: SendToCh
     setCloneModalError('')
     if (!name.trim()) return setCloneModalError(cloneModalKind === 'xdh-voice-clone' ? '请先填音色名称' : '请先填形象名称')
     if (!sampleUrl.trim()) return setCloneModalError('请先上传本地文件或填写公网素材地址')
+    const url = sampleUrl.trim()
+    const sampleImage = sampleKind === 'image' || (!sampleKind && isImageURL(url))
+    const sampleVideo = sampleKind === 'video' || (!sampleKind && isVideoURL(url))
+    if (cloneModalKind === 'xdh-avatar-clone') {
+      const needMedia = avatarModelMedia(cloneModelCode)
+      if (needMedia === 'video' && sampleImage) {
+        return setCloneModalError(`${cloneModelCode} 为视频数字人，只能传视频，不能传图片；如需照片数字人请切换模型为 XPro。`)
+      }
+      if (needMedia === 'image' && sampleVideo) {
+        return setCloneModalError('XPro 为照片数字人，只能传图片，不能传视频；如需视频数字人请切换模型为 VPro / Pro / Max。')
+      }
+      if (!avatarModelNeedsClone(cloneModelCode)) {
+        setCloneModalBusy(true)
+        try {
+          const localAssetId = `${cloneModelCode.toLowerCase()}-${Date.now()}`
+          const saved = await saveLibraryAsset(
+            'avatar',
+            localAssetId,
+            name.trim(),
+            cloneModelCode,
+            sampleImage ? url : undefined,
+            url,
+          )
+          if (!saved) throw new Error('保存本地形象失败')
+          setAvatarId(avatarResourceID(saved))
+          setSelectedAvatar(saved)
+          setModelCode(cloneModelCode)
+          setCloneModalKind(null)
+          notify(`已保存 ${avatarModelMeta(cloneModelCode).shortType}形象「${name.trim()}」，可直接去拍视频`)
+        } catch (e: any) {
+          setCloneModalError(e?.message || '保存形象失败')
+        } finally {
+          setCloneModalBusy(false)
+        }
+        return
+      }
+    }
     setCloneModalBusy(true)
     try {
       const body: Record<string, unknown> = {
         model: cloneModalKind,
         model_code: cloneModelCode,
         name: name.trim(),
-        sample_url: sampleUrl.trim(),
+        sample_url: url,
       }
-      cloneSampleRef.current = sampleUrl.trim()
-      if (cloneModalKind === 'xdh-avatar-clone' && isImageURL(sampleUrl.trim())) body.cover_url = sampleUrl.trim()
+      cloneSampleRef.current = url
+      if (cloneModalKind === 'xdh-avatar-clone' && sampleImage) body.cover_url = url
       const response = await fetch('/digital-human-studio/digital-human/create', {
         method: 'POST',
         headers: { 'content-type': 'application/json' },
@@ -2847,7 +3557,7 @@ export function DigitalHumanPanel({ sendToChat, askAi }: { sendToChat?: SendToCh
       setTaskId(id)
       flyTaskToRail(id, taskTitle(cloneModalKind, '', name.trim()), 'QUEUED', {
         kind: cloneModalKind,
-        coverUrl: isImageURL(sampleUrl.trim()) ? sampleUrl.trim() : undefined,
+        coverUrl: sampleImage ? url : undefined,
       })
       setCloneModalKind(null)
       notify(cloneModalKind === 'xdh-voice-clone' ? '音色克隆任务已提交，完成后自动入库' : '形象克隆任务已提交，完成后自动入库')
@@ -2904,6 +3614,118 @@ export function DigitalHumanPanel({ sendToChat, askAi }: { sendToChat?: SendToCh
       notify('文案已复制')
     } catch {
       notify('复制失败，请手动选择文案')
+    }
+  }
+
+  /** 给 AI 的完整制作单：先润色并等确认，确认后才允许创建视频/配音。 */
+  const buildAiHandoffPrompt = () => {
+    const audio = isAudio
+    const company = spaces.find(item => item.id === spaceId)
+    const companyName = company?.name || '当前公司'
+    const avatarName = selectedAvatar?.name || '当前公司默认形象'
+    const avatarLocalId = selectedAvatar?.local_id || ''
+    const avatarModelId = selectedAvatar ? avatarResourceID(selectedAvatar) : (avatarId || '')
+    const voiceName = selectedVoice?.name || '当前公司默认音色'
+    const voiceLocalId = selectedVoice?.local_id || ''
+    const voiceIdValue = selectedVoice ? voiceResourceID(selectedVoice) : (voiceId || '')
+    const title = taskTitle(kind, text, name)
+    const original = text.trim()
+    const selection = audio
+      ? [
+          `- 音色：${voiceName}`,
+          `- 音色 local_id：${voiceLocalId || '未选'}`,
+          `- 音色 voice_id：${voiceIdValue || '未选'}`,
+          `- 模型：${modelCode}`,
+          `- 任务标题：${title}`,
+        ]
+      : [
+          `- 数字人形象：${avatarName}`,
+          `- 形象 local_id：${avatarLocalId || '未选'}`,
+          `- 形象 model_id：${avatarModelId || '未选'}`,
+          `- 音色：${voiceName}`,
+          `- 音色 local_id：${voiceLocalId || '未选'}`,
+          `- 音色 voice_id：${voiceIdValue || '未选'}`,
+          `- 模型：${modelCode}`,
+          `- 任务标题：${title}`,
+        ]
+    const createSteps = audio
+      ? [
+          '1. 调用 dh_avatar_create_audio，text 用我确认的版本（润色版或原文），title 用上面的任务标题，model_code 用上面的模型。',
+          '2. 如果上面音色已选，传对应的 selected_voice_local_id、selected_voice_id；如果未选，用当前公司默认音色；默认也没有就停下来问我，不要随便挑。',
+          '3. 不要调用生图、视频、剪辑等其它工具；不要重复提交任务。',
+          '4. 创建后轮询 dh_avatar_task，直到成功或失败；成功后把音频预览、任务 ID、实际使用的音色/模型返回给我；失败就返回原因。',
+        ]
+      : [
+          '1. 调用 dh_avatar_create_video，text 用我确认的版本（润色版或原文），title 用上面的任务标题，model_code 用上面的模型。',
+          '2. 如果上面形象/音色已选，传对应的 selected_avatar_local_id、selected_avatar_model_id、selected_voice_local_id、selected_voice_id；如果未选，用当前公司默认形象/音色；默认也没有就停下来问我，不要随便挑。',
+          '3. 不要调用生图、配音、剪辑等其它工具；不要重复提交任务。',
+          '4. 创建后轮询 dh_avatar_task，直到成功或失败；成功后把视频预览、任务 ID、实际使用的形象/音色/模型返回给我；失败就返回原因。',
+        ]
+    return [
+      `你是「小葱」数字人${audio ? '配音' : '视频'}制作助手。请按下面这份制作单，帮我做${audio ? '一段数字人配音' : '一条数字人口播视频'}。`,
+      '',
+      '【公司】',
+      `- 名称：${companyName}`,
+      `- spaceId：${spaceId}`,
+      '',
+      '【当前选择】',
+      ...selection,
+      '',
+      '【原始口播文案】',
+      '【原文开始】',
+      original,
+      '【原文结束】',
+      '',
+      '【第一步：先润色，再等我确认（硬性要求）】',
+      '1. 先调用 dh_get_brief 读取当前公司档案；如果工具不可用，就按当前公司上下文判断。',
+      '2. 按公司口吻润色口播文案：只改表达和节奏，不新增原文/公司档案里没有的事实、价格、案例、承诺；润色版长度和原文接近，不要扩写成长篇。',
+      '3. 把「原文」和「润色版」并列输出，简要说明改了哪些点。',
+      '4. 然后停下来问我：「用润色版，还是保留原文？」',
+      `5. 在我明确回复之前，禁止调用 ${audio ? 'dh_avatar_create_audio' : 'dh_avatar_create_video'}，禁止创建任务、配音或生成${audio ? '音频' : '视频'}。先创建任务视为错误。`,
+      '6. 如果我说「原文照做」，就一字不改，直接用原文。',
+      '',
+      `【第二步：我确认后${audio ? '生成配音' : '创建视频'}】`,
+      ...createSteps,
+      '',
+      `先只做第一步：读档案、给润色版、等我确认。不要提前${audio ? '生成配音' : '创建视频'}。`,
+    ].join('\n')
+  }
+
+  const copyAiPrompt = async () => {
+    if (!text.trim()) return notify('先写口播文案，再复制提示词')
+    try {
+      await navigator.clipboard.writeText(buildAiHandoffPrompt())
+      notify('提示词已复制，可发给 AI')
+    } catch {
+      notify('复制失败，请手动选择文案')
+    }
+  }
+
+  const handoffToAi = async () => {
+    if (!text.trim()) return notify('先写口播文案，再交给 AI')
+    const prompt = buildAiHandoffPrompt()
+    if (!askAi) {
+      try {
+        await navigator.clipboard.writeText(prompt)
+        notify('当前环境不支持新开对话，已复制提示词')
+      } catch {
+        notify('当前环境不支持新开对话，请手动复制提示词')
+      }
+      return
+    }
+    setAiHandoffBusy(true)
+    try {
+      await askAi(prompt, { spaceId })
+      notify('提示词已放进新对话，确认后点发送')
+    } catch {
+      try {
+        await navigator.clipboard.writeText(prompt)
+        notify('新对话没打开，已复制提示词')
+      } catch {
+        notify('新对话没打开，请手动复制提示词')
+      }
+    } finally {
+      setAiHandoffBusy(false)
     }
   }
 
@@ -2978,13 +3800,51 @@ export function DigitalHumanPanel({ sendToChat, askAi }: { sendToChat?: SendToCh
     )
   }
 
+  /** 公司名统一做成切换器：公司页的每张工作台都能直接换公司，编辑态（nameNode）时不替换。 */
+  const companyTitleNode = spaces.length > 1 ? (
+    <div className={css.companyTitlePick} ref={titlePickRef}>
+      <button
+        type="button"
+        className={css.companyTitleBtn}
+        aria-haspopup="listbox"
+        aria-expanded={titlePickOpen}
+        disabled={spaceBusy}
+        onClick={() => setTitlePickOpen((open) => !open)}
+      >
+        <span>{currentSpace?.name || '默认'}</span>
+        <i aria-hidden="true" />
+      </button>
+      {titlePickOpen ? (
+        <div className={css.companyTitleMenu} role="listbox" aria-label="切换公司">
+          {spaces.map(item => (
+            <button
+              key={item.id}
+              type="button"
+              role="option"
+              aria-selected={item.id === spaceId}
+              className={item.id === spaceId ? `${css.companyTitleItem} ${css.companyTitleItemOn}` : css.companyTitleItem}
+              onClick={() => {
+                setTitlePickOpen(false)
+                if (item.id !== spaceId) void selectCompany(item.id).catch(() => {})
+              }}
+            >
+              <span className={css.companyTitleItemAvatar} aria-hidden="true">{companyInitial(item.name)}</span>
+              <b>{item.name}</b>
+              {item.id === spaceId ? <em aria-hidden="true">✓</em> : null}
+            </button>
+          ))}
+        </div>
+      ) : null}
+    </div>
+  ) : null
+
   const renderCompanyDeskHead = (id: string, active: CompanyActionId | '' = '', opts: { subtitle?: string; extra?: ReactNode; nameNode?: ReactNode } = {}) => (
     <div className={css.companyDeskHead}>
       <div className={css.companyDeskHeadLead}>
         <span className={css.companyAvatar} data-tone={companyTone(currentSpace?.name || id)} aria-hidden>
           {companyInitial(currentSpace?.name || id)}
         </span>
-        {opts.nameNode ?? <h1>{currentSpace?.name || '默认'}</h1>}
+        {opts.nameNode ?? companyTitleNode ?? <h1>{currentSpace?.name || '默认'}</h1>}
         {opts.subtitle ? <p>{opts.subtitle}</p> : null}
       </div>
       {renderCompanyActions(id, active)}
@@ -2998,6 +3858,24 @@ export function DigitalHumanPanel({ sendToChat, askAi }: { sendToChat?: SendToCh
   /** Company 5-entry shortcuts now live in the middle desk head, not a fourth column. */
   const withCompanyRail = (_id: string, _active: CompanyActionId | '' = '', main: ReactNode) => main
 
+  /** 「选题」一个入口带两个视角：行业热榜看平台，盯盘看对标博主。 */
+  const renderTopicTabs = (active: 'industry-hotboard' | 'creator-watchlist') => (
+    <div className={css.topicTabs} role="tablist" aria-label="选题视角">
+      {([['industry-hotboard', '行业热榜'], ['creator-watchlist', '对标盯盘']] as const).map(([id, label]) => (
+        <button
+          key={id}
+          type="button"
+          role="tab"
+          aria-selected={active === id}
+          className={active === id ? `${css.topicTab} ${css.topicTabOn}` : css.topicTab}
+          onClick={() => setAppPage(id)}
+        >
+          {label}
+        </button>
+      ))}
+    </div>
+  )
+
   const taskThumb = (item: RecentTask) => (
     item.coverUrl && canShowImage(item.coverUrl) ? <img src={item.coverUrl} alt="" /> : item.coverUrl && canShowVideo(item.coverUrl) ? (
       <video src={item.coverUrl} muted playsInline preload="metadata" />
@@ -3008,18 +3886,22 @@ export function DigitalHumanPanel({ sendToChat, askAi }: { sendToChat?: SendToCh
     )
   )
 
-  const buildTaskRailItems = (list: RecentTask[]) => list.map(item => ({
+  const buildTaskRailItems = (list: RecentTask[]) => list.map(item => {
+    // 上游卡住时任务会永远停在「生成中 50%」：超过 20 分钟没有结果，就标明疑似卡住，别一直转圈
+    const stale = isActiveStatus(item.status) && Date.now() - item.at > 20 * 60 * 1000
+    return {
     id: item.id,
     title: item.title || kindLabel(item.kind),
     meta: `${kindLabel(item.kind)} · ${formatTime(item.at)}`,
-    status: `${statusLabel(item.status)}${isActiveStatus(item.status) ? ` ${progressPercent(item.progress, item.status)}%` : ''}`,
-    statusTone: (item.status === 'SUCCESS' ? 'ok' : item.status === 'FAILURE' ? 'fail' : isActiveStatus(item.status) ? 'run' : '') as 'ok' | 'fail' | 'run' | '',
+    status: stale ? `疑似卡住 ${Math.max(1, Math.round((Date.now() - item.at) / 60000))} 分钟` : `${statusLabel(item.status)}${isActiveStatus(item.status) ? ` ${progressPercent(item.progress, item.status)}%` : ''}`,
+    statusTone: (item.status === 'SUCCESS' ? 'ok' : item.status === 'FAILURE' || stale ? 'fail' : isActiveStatus(item.status) ? 'run' : '') as 'ok' | 'fail' | 'run' | '',
     selected: item.id === currentTaskId,
     entering: item.id === enteringTaskId,
-    progress: isActiveStatus(item.status) ? progressPercent(item.progress, item.status) : undefined,
+    progress: isActiveStatus(item.status) && !stale ? progressPercent(item.progress, item.status) : undefined,
     thumb: taskThumb(item),
     onClick: () => openTaskDetail(item.id),
-  }))
+    }
+  })
 
   const materialSlotLabel = (slot: string) => MATERIAL_SLOTS.find(item => item.id === slot)?.label || slot
   /** 素材分析得到的角色标签（混剪 Agent 用 dh_label_materials 标注） */
@@ -3081,7 +3963,42 @@ export function DigitalHumanPanel({ sendToChat, askAi }: { sendToChat?: SendToCh
   const taskData = asRecord(task?.data)
   const primaryText = isVideo ? '生成视频' : isAudio ? '生成语音' : isImage ? '生成图片' : '开始克隆'
   const hero = HERO[kind] || HERO['xdh-avatar-video']
-  const visibleResources = picker === 'avatar' ? resources.avatars : picker === 'voice' ? resources.voices : []
+  const selectVideoModel = (nextCode: string) => {
+    setModelCode(nextCode)
+    if (selectedAvatar && avatarMatchesModel(selectedAvatar, nextCode)) return
+    const matched = resources.avatars.find(item => avatarMatchesModel(item, nextCode) && Number(item.is_default) === 1)
+      || resources.avatars.find(item => avatarMatchesModel(item, nextCode))
+      || null
+    if (matched) {
+      setSelectedAvatar(matched)
+      setAvatarId(avatarResourceID(matched))
+    } else {
+      setSelectedAvatar(null)
+      setAvatarId('')
+      notify(`已切换为 ${avatarModelMeta(nextCode).label}，当前无匹配形象，请先添加`)
+    }
+  }
+
+  useEffect(() => {
+    if (!isVideo || !selectedAvatar) return
+    if (avatarMatchesModel(selectedAvatar, modelCode)) return
+    const matched = resources.avatars.find(item => avatarMatchesModel(item, modelCode) && Number(item.is_default) === 1)
+      || resources.avatars.find(item => avatarMatchesModel(item, modelCode))
+      || null
+    if (matched) {
+      setSelectedAvatar(matched)
+      setAvatarId(avatarResourceID(matched))
+    } else {
+      setSelectedAvatar(null)
+      setAvatarId('')
+    }
+  }, [isVideo, modelCode, resources.avatars, selectedAvatar])
+
+  const visibleResources = picker === 'avatar'
+    ? (isVideo ? resources.avatars.filter(item => avatarMatchesModel(item, modelCode)) : resources.avatars)
+    : picker === 'voice'
+      ? resources.voices
+      : []
   const currentTaskId = String(task?.task_id || taskId || '')
   const currentRecent = recent.find(item => item.id === currentTaskId)
   const taskIndex = recent.findIndex(item => item.id === currentTaskId)
@@ -3103,6 +4020,12 @@ export function DigitalHumanPanel({ sendToChat, askAi }: { sendToChat?: SendToCh
   const durationRaw = Number(readData(taskData, 'billing_duration') || readData(taskData, 'audio_duration') || readData(taskData, 'billing_quantity') || 0)
   const durationText = durationRaw > 0 ? `${durationRaw}秒` : '—'
   const sizeText = readData(taskData, 'ratio') || (isImageKind(detailKind) ? ratio : '') || '—'
+  const cloneCanSubmit = Boolean(name.trim() && sampleUrl.trim()) && !uploading && !cloneModalBusy
+  const cloneReadyHint = !name.trim()
+    ? (cloneModalKind === 'xdh-voice-clone' ? '先填写音色名称' : '先填写形象名称')
+    : !sampleUrl.trim()
+      ? '再上传一段素材，或粘贴公网链接'
+      : ''
 
   return (
     <div className={css.root}>
@@ -3128,27 +4051,19 @@ export function DigitalHumanPanel({ sendToChat, askAi }: { sendToChat?: SendToCh
           </button>
           <button
             type="button"
-            className={isSideNavOn(appPage, 'publish') ? `${css.sideNavItem} ${css.sideNavItemOn}` : css.sideNavItem}
-            onClick={() => { setCompanyOpen(false); setSpaceMenu('closed'); setPackHistoryId(''); setWorkspace('create'); if (!spaceId) { setAppPage('companies'); return } setAppPage('publish-packs') }}
-          >
-            <Glyph name="publish" size={20} />
-            发布
-          </button>
-          <button
-            type="button"
-            className={isSideNavOn(appPage, 'industry-hotboard') ? `${css.sideNavItem} ${css.sideNavItemOn}` : css.sideNavItem}
+            className={isSideNavOn(appPage, 'topics') ? `${css.sideNavItem} ${css.sideNavItemOn}` : css.sideNavItem}
             onClick={() => { setAppPage('industry-hotboard'); setCompanyOpen(false); setSpaceMenu('closed'); setWorkspace('create') }}
           >
-            <Glyph name="star" size={20} />
-            热榜
+            <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="8" /><circle cx="12" cy="12" r="3" /><path d="M12 2v3M12 19v3M2 12h3M19 12h3" /></svg>
+            选题
           </button>
           <button
             type="button"
-            className={isSideNavOn(appPage, 'creator-watchlist') ? `${css.sideNavItem} ${css.sideNavItemOn}` : css.sideNavItem}
-            onClick={() => { setAppPage('creator-watchlist'); setCompanyOpen(false); setSpaceMenu('closed'); setWorkspace('create') }}
+            className={isSideNavOn(appPage, 'templates') ? `${css.sideNavItem} ${css.sideNavItemOn}` : css.sideNavItem}
+            onClick={() => { setAppPage('templates'); setCompanyOpen(false); setSpaceMenu('closed'); setWorkspace('create') }}
           >
-            <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="M2 12s3.5-6 10-6 10 6 10 6-3.5 6-10 6-10-6-10-6Z" /><circle cx="12" cy="12" r="3" /></svg>
-            盯盘
+            <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><rect x="3" y="3" width="7" height="7" rx="1.5" /><rect x="14" y="3" width="7" height="7" rx="1.5" /><rect x="3" y="14" width="7" height="7" rx="1.5" /><path d="M17.5 14v7M14 17.5h7" /></svg>
+            模板
           </button>
         </nav>
         <div className={css.appMain}>
@@ -3942,6 +4857,25 @@ export function DigitalHumanPanel({ sendToChat, askAi }: { sendToChat?: SendToCh
                 })()}
               </div>
             </div>
+          ) : appPage === 'templates' ? (
+            <div className={css.desk}>
+              <div className={css.deskInner}>
+                {renderCompanyDeskHead(spaceId, '', {
+                  subtitle: 'AI 自增长任务模板库：把跑通的视频/动画流程沉淀下来，下次提到触发词直接提取复用，只改动画或文案。',
+                  extra: (
+                    <button type="button" className={css.deskGhost} onClick={() => setAppPage('works')}>看成片库</button>
+                  ),
+                })}
+                <DigitalHumanTemplateCenter
+                  key={`templates:${spaceId}`}
+                  spaceId={spaceId}
+                  companyName={currentSpace?.name || '默认'}
+                  spaces={spaces.map(item => ({ id: item.id, name: item.name }))}
+                  onSelectSpace={(id) => { void selectCompany(id).catch(() => {}) }}
+                  onAskAi={askAi ? (prompt) => askAi(prompt, { spaceId }) : undefined}
+                />
+              </div>
+            </div>
           ) : appPage === 'creator-watchlist' ? (
             <div className={css.desk}>
               <div className={css.deskInner}>
@@ -3951,6 +4885,7 @@ export function DigitalHumanPanel({ sendToChat, askAi }: { sendToChat?: SendToCh
                     ? <button type="button" className={css.deskGhost} onClick={() => setAppPage('industry-hotboard')}>去看热榜</button>
                     : null,
                 })}
+                {renderTopicTabs('creator-watchlist')}
                 {(() => {
                   const publishCompany = resolvePublishCompany(spaces, spaceId)
                   if (publishCompany.status === 'empty') {
@@ -3999,11 +4934,12 @@ export function DigitalHumanPanel({ sendToChat, askAi }: { sendToChat?: SendToCh
             <div className={css.desk}>
               <div className={css.deskInner}>
                 {renderCompanyDeskHead(spaceId, '', {
-                  subtitle: '按这家公司的行业词，搜最近最热的样本。',
+                  subtitle: '先选公司，AI 拆今天能拍的选题，再用行业样本做热度。',
                   extra: resolvePublishCompany(spaces, spaceId).status === 'ready'
                     ? <button type="button" className={css.deskGhost} onClick={() => { void openCompanyMaterials(spaceId) }}>去素材柜</button>
                     : null,
                 })}
+                {renderTopicTabs('industry-hotboard')}
                 {(() => {
                   const publishCompany = resolvePublishCompany(spaces, spaceId)
                   if (publishCompany.status === 'empty') {
@@ -4024,7 +4960,7 @@ export function DigitalHumanPanel({ sendToChat, askAi }: { sendToChat?: SendToCh
                                 onClick={() => { void selectCompany(row.id).catch(() => {}) }}
                               >
                                 <b>{row.name}</b>
-                                <small>热榜按这家公司的行业词来搜。</small>
+                                <small>选题榜按这家公司拆出的方向来聚合样本。</small>
                               </button>
                             </div>
                           ))}
@@ -4038,8 +4974,6 @@ export function DigitalHumanPanel({ sendToChat, askAi }: { sendToChat?: SendToCh
                       key={`industry-hotboard:${space.id}`}
                       spaceId={space.id}
                       companyName={space.name}
-                      spaces={spaces.map(item => ({ id: item.id, name: item.name }))}
-                      onSelectSpace={(id) => { void selectCompany(id).catch(() => {}) }}
                       onOpenMaterials={() => { void openCompanyMaterials(space.id) }}
                       onGoAccounts={() => { setAppPage('platform-accounts'); setCompanyOpen(false) }}
                       onPickCompany={() => { setAppPage('companies'); setCompanyOpen(false) }}
@@ -4247,9 +5181,19 @@ export function DigitalHumanPanel({ sendToChat, askAi }: { sendToChat?: SendToCh
                 />
                 <div
                   className={css.matBoard}
+                  data-native-file-drop="material"
                   data-drag={dropSlot ? 'on' : undefined}
+                  onDragEnter={event => {
+                    // data-native-file-drop 让聊天输入框的全局监听让路（否则 dropEffect 被设成 none，drop 不触发）；
+                    // 这里只负责高亮和接收，drop 后直接入库。
+                    event.preventDefault()
+                    if (event.dataTransfer) event.dataTransfer.dropEffect = 'copy'
+                    const target = materialSlot === 'all' ? 'product' : materialSlot
+                    if (dropSlot !== target) setDropSlot(target)
+                  }}
                   onDragOver={event => {
                     event.preventDefault()
+                    if (event.dataTransfer) event.dataTransfer.dropEffect = 'copy'
                     const target = materialSlot === 'all' ? 'product' : materialSlot
                     if (dropSlot !== target) setDropSlot(target)
                   }}
@@ -4261,9 +5205,23 @@ export function DigitalHumanPanel({ sendToChat, askAi }: { sendToChat?: SendToCh
                     event.preventDefault()
                     const target = materialSlot === 'all' ? 'product' : materialSlot
                     setDropSlot('')
-                    void uploadMaterials(target, event.dataTransfer.files)
+                    if (materialBusy) {
+                      setSpaceError('上一批素材还在入库，等它完成再拖下一批。')
+                      return
+                    }
+                    const files = Array.from(event.dataTransfer.files || []).filter(file => file && file.size > 0)
+                    if (!files.length) {
+                      setSpaceError('没有识别到文件。请从资源管理器/访达直接拖文件进来，不要拖文件夹。')
+                      return
+                    }
+                    void uploadMaterials(target, files)
                   }}
                 >
+                  {dropSlot ? (
+                    <div className={css.matDropHint} aria-hidden>
+                      松开，直接入库到「{MATERIAL_SLOTS.find(item => item.id === dropSlot)?.label || '产品'}」
+                    </div>
+                  ) : null}
                   {(() => {
                     const query = materialQuery.trim().toLowerCase()
                     const visible = materials.filter(item => (materialSlot === 'all' || item.slot === materialSlot)
@@ -4477,10 +5435,34 @@ export function DigitalHumanPanel({ sendToChat, askAi }: { sendToChat?: SendToCh
 
                   {ipTab === 'avatars' ? (
                     resources.avatars.length === 0 ? (
-                      <div className={css.matEmpty}>
+                      <div
+                        className={css.matEmpty}
+                        data-native-file-drop="avatar-clone-empty"
+                        data-drag={ipDrop === 'avatars' ? 'on' : undefined}
+                        onDragEnter={event => {
+                          event.preventDefault()
+                          event.stopPropagation()
+                          setIpDrop('avatars')
+                        }}
+                        onDragOver={event => {
+                          event.preventDefault()
+                          event.stopPropagation()
+                          event.dataTransfer.dropEffect = 'copy'
+                        }}
+                        onDragLeave={event => {
+                          if (!event.currentTarget.contains(event.relatedTarget as Node | null)) setIpDrop('')
+                        }}
+                        onDrop={event => {
+                          event.preventDefault()
+                          event.stopPropagation()
+                          setIpDrop('')
+                          const file = Array.from(event.dataTransfer.files || []).find(item => item && item.size > 0)
+                          if (file) openCloneWithFile(file, 'xdh-avatar-clone')
+                        }}
+                      >
                         <span className={css.matEmptyIcon} aria-hidden><Glyph name="avatar" size={20} /></span>
                         <b>还没有数字人形象</b>
-                        <small>上传 2–5 分钟清晰口播视频/照片克隆专属形象，或直接给人物照片做形象换装</small>
+                        <small>上传 2–5 分钟清晰口播视频/照片克隆专属形象，或直接把视频/图片拖到这里</small>
                         <div style={{ display: 'flex', gap: 10, marginTop: 14, flexWrap: 'wrap', justifyContent: 'center' }}>
                           <button type="button" className={css.deskPrimary} onClick={() => openCloneModal('xdh-avatar-clone')}>+ 克隆新形象</button>
                           <button type="button" className={css.deskGhost} onClick={() => openRestyleStudio(null)}>形象换装（传照片）</button>
@@ -4507,6 +5489,7 @@ export function DigitalHumanPanel({ sendToChat, askAi }: { sendToChat?: SendToCh
                               <span className={css.resourceName}>{resource.name || id}</span>
                               <span className={css.resourceMeta}>
                                 {isDefault ? <span className={css.resourceBadge}>默认</span> : null}
+                                <span>{avatarResourceMedia(resource) === 'image' ? '照片数字人' : '视频数字人'}</span>
                                 {resource.model_code ? <span>{resource.model_code}</span> : null}
                                 {resource.width && resource.height ? <span>{resource.width}×{resource.height}</span> : null}
                               </span>
@@ -4547,6 +5530,15 @@ export function DigitalHumanPanel({ sendToChat, askAi }: { sendToChat?: SendToCh
                                     设默认
                                   </button>
                                 ) : null}
+                                <button
+                                  type="button"
+                                  className={css.deskGhost}
+                                  style={{ padding: '4px 10px', fontSize: 12, color: 'var(--dsw-alias-state-error-primary, #c0392b)' }}
+                                  disabled={deletingResourceId === `avatar:${id}`}
+                                  onClick={() => void deleteLocalResource('avatar', id, resource.name || id)}
+                                >
+                                  {deletingResourceId === `avatar:${id}` ? '删除中…' : '删除'}
+                                </button>
                               </div>
                             </div>
                           )
@@ -4555,10 +5547,34 @@ export function DigitalHumanPanel({ sendToChat, askAi }: { sendToChat?: SendToCh
                     )
                   ) : (
                     resources.voices.length === 0 ? (
-                      <div className={css.matEmpty}>
+                      <div
+                        className={css.matEmpty}
+                        data-native-file-drop="voice-clone-empty"
+                        data-drag={ipDrop === 'voices' ? 'on' : undefined}
+                        onDragEnter={event => {
+                          event.preventDefault()
+                          event.stopPropagation()
+                          setIpDrop('voices')
+                        }}
+                        onDragOver={event => {
+                          event.preventDefault()
+                          event.stopPropagation()
+                          event.dataTransfer.dropEffect = 'copy'
+                        }}
+                        onDragLeave={event => {
+                          if (!event.currentTarget.contains(event.relatedTarget as Node | null)) setIpDrop('')
+                        }}
+                        onDrop={event => {
+                          event.preventDefault()
+                          event.stopPropagation()
+                          setIpDrop('')
+                          const file = Array.from(event.dataTransfer.files || []).find(item => item && item.size > 0)
+                          if (file) openCloneWithFile(file, 'xdh-voice-clone')
+                        }}
+                      >
                         <span className={css.matEmptyIcon} aria-hidden><Glyph name="voice" size={20} /></span>
                         <b>还没有克隆音色</b>
-                        <small>上传一段 2–5 分钟清晰录音，复刻专属口播声音，克隆完成后可直接用于数字人视频与语音合成</small>
+                        <small>上传一段 2–5 分钟清晰录音，复刻专属口播声音；也可以直接把录音或带人声的视频拖到这里，视频会自动提取音轨</small>
                         <div style={{ display: 'flex', gap: 10, marginTop: 14 }}>
                           <button type="button" className={css.deskPrimary} onClick={() => openCloneModal('xdh-voice-clone')}>+ 克隆新音色</button>
                         </div>
@@ -4619,6 +5635,15 @@ export function DigitalHumanPanel({ sendToChat, askAi }: { sendToChat?: SendToCh
                                     设默认
                                   </button>
                                 ) : null}
+                                <button
+                                  type="button"
+                                  className={css.deskGhost}
+                                  style={{ padding: '4px 10px', fontSize: 12, color: 'var(--dsw-alias-state-error-primary, #c0392b)' }}
+                                  disabled={deletingResourceId === `voice:${id}`}
+                                  onClick={() => void deleteLocalResource('voice', id, resource.name || id)}
+                                >
+                                  {deletingResourceId === `voice:${id}` ? '删除中…' : '删除'}
+                                </button>
                               </div>
                             </div>
                           )
@@ -4632,24 +5657,25 @@ export function DigitalHumanPanel({ sendToChat, askAi }: { sendToChat?: SendToCh
           ) : appPage === 'works' ? (
             <div className={`${css.desk} ${css.workDesk}`}>
               <div className={css.deskInner}>
-                {renderCompanyDeskHead(spaceId, activeCompanyAction, { subtitle: '这家公司已经生成过的数字人、音频和图片。' })}
+                {renderCompanyDeskHead(spaceId, activeCompanyAction, { subtitle: '成片是剪完导出的 mp4；数字人渲染出来的原片在「原片」里，剪完导入就进成片。' })}
                 {withCompanyRail(spaceId, activeCompanyAction, <>
                 {(() => {
-                  const done = recent.filter(item => item.status === 'SUCCESS' || isActiveStatus(item.status))
+                  // 成片库只收「已经渲染完、能播能发能进剪辑」的视频；克隆是素材，语音/图片是附属产出
+                  const done = recent.filter(item => item.status === 'SUCCESS'
+                    && item.kind !== 'xdh-avatar-clone' && item.kind !== 'xdh-voice-clone')
                   const groupOf = (item: RecentTask) => item.kind === 'xdh-export-video'
                     ? 'video'
                     : isImageKind(item.kind)
                       ? 'image'
                       : (item.kind === 'xdh-audio' || item.kind === 'xdh-voice-clone') ? 'audio' : 'avatar'
                   const groups = [
-                    { id: 'all', label: '全部', count: done.length },
-                    { id: 'video', label: '成品', count: done.filter(item => groupOf(item) === 'video').length },
-                    { id: 'avatar', label: '数字人', count: done.filter(item => groupOf(item) === 'avatar').length },
-                    { id: 'audio', label: '语音', count: done.filter(item => groupOf(item) === 'audio').length },
+                    { id: 'video', label: '成片', count: done.filter(item => groupOf(item) === 'video').length },
+                    { id: 'avatar', label: '原片', count: done.filter(item => groupOf(item) === 'avatar').length },
+                    { id: 'audio', label: '配音', count: done.filter(item => groupOf(item) === 'audio').length },
                     { id: 'image', label: '图片', count: done.filter(item => groupOf(item) === 'image').length },
                   ] as const
                   const query = workQuery.trim().toLowerCase()
-                  const visible = done.filter(item => (workKind === 'all' || groupOf(item) === workKind)
+                  const visible = done.filter(item => groupOf(item) === workKind
                     && (!query || (item.title || kindLabel(item.kind)).toLowerCase().includes(query)))
                   return (
                     <>
@@ -4691,12 +5717,19 @@ export function DigitalHumanPanel({ sendToChat, askAi }: { sendToChat?: SendToCh
                           <button type="button" className={css.deskGhost} onClick={() => setAppPage('create')}>去创作</button>
                         </div>
                       </div>
+                      {workKind === 'avatar' ? (
+                        <p className={css.workNotice}>原片是数字人直接渲染出来的素材：点卡片打开、右上「下载」拿 mp4 去剪，剪完导出再点「导入成品」，那条才算成片；不想剪也可以直接发布。</p>
+                      ) : null}
                       {workNotice ? <p className={css.workNotice} role="status">{workNotice}</p> : null}
                       {visible.length === 0 ? (
                         <div className={css.workEmpty}>
                           <span className={css.workEmptyIcon} aria-hidden><Glyph name="video" size={18} /></span>
-                          <b>{done.length === 0 ? '这家公司还没有成片' : '没有匹配的成片'}</b>
-                          <small>{done.length === 0 ? '去「创作」做一条，做完会出现在这里' : '换个关键词或分类试试'}</small>
+                          <b>{workKind === 'video' ? '还没有成片' : workKind === 'avatar' ? (done.length === 0 ? '还没有数字人原片' : '没有匹配的原片') : workKind === 'audio' ? (done.length === 0 ? '还没有配音' : '没有匹配的配音') : (done.length === 0 ? '还没有图片' : '没有匹配的图片')}</b>
+                          <small>{workKind === 'video'
+                            ? '数字人原片剪完导出 mp4，点右上「导入成品」；也可以直接导入现成的 mp4'
+                            : workKind === 'avatar'
+                              ? '去「创作」生成数字人视频；生成中的任务在右侧「任务」看进度'
+                              : '去「创作」选对应类型做一条'}</small>
                         </div>
                       ) : (
                         <div className={css.workGrid}>
@@ -4705,9 +5738,13 @@ export function DigitalHumanPanel({ sendToChat, askAi }: { sendToChat?: SendToCh
                             const tone = item.status === 'SUCCESS' ? 'ok' : item.status === 'FAILURE' ? 'fail' : 'run'
                             const active = isActiveStatus(item.status)
                             const percent = active ? progressPercent(item.progress, item.status) : 0
+                            const group = groupOf(item)
+                            // 语音/图片没有「文案」可写，也没法沉淀成视频模板，按类型收起这两个按钮
+                            const canCopy = item.status === 'SUCCESS' && (group === 'video' || group === 'avatar')
+                            const canTemplate = canCopy && !!askAi
                             const canPublish = item.status === 'SUCCESS' && (item.kind === 'xdh-avatar-video' || item.kind === 'xdh-export-video')
                             return (
-                              <article key={item.id} className={css.workCard}>
+                              <article key={item.id} className={css.workCard} data-kind={group}>
                                 <button
                                   type="button"
                                   className={css.workThumb}
@@ -4728,7 +5765,9 @@ export function DigitalHumanPanel({ sendToChat, askAi }: { sendToChat?: SendToCh
                                     <b title={title}>{title}</b>
                                     <small>{kindLabel(item.kind)} · {formatTime(item.at)}</small>
                                   </span>
-                                  {item.status === 'SUCCESS' ? (
+                                </div>
+                                <div className={css.workActions}>
+                                  {canCopy ? (
                                     <button
                                       type="button"
                                       className={css.workPublish}
@@ -4736,6 +5775,44 @@ export function DigitalHumanPanel({ sendToChat, askAi }: { sendToChat?: SendToCh
                                       aria-label={(item.copy ? '查看文案 ' : '让 AI 写文案 ') + title}
                                     >
                                       {item.copy ? '文案' : '写文案'}
+                                    </button>
+                                  ) : null}
+                                  {canTemplate ? (
+                                    <button
+                                      type="button"
+                                      className={css.workPublish}
+                                      onClick={() => {
+                                        const mediaRef = item.mediaUrl || `/digital-human-studio/works/file?space=${spaceId}&id=${item.id}`
+                                        const prompt = [
+                                          `请把成片库里这条成片的制作过程沉淀成一个可复用模板，并调用 dh_template_save 存进工作台「模板中心」：`,
+                                          `- 成片 ID：${item.id}`,
+                                          `- 成片标题：${title}`,
+                                          `- 类型：${kindLabel(item.kind)}`,
+                                          `- 媒体地址：${mediaRef}`,
+                                          item.prompt ? `- 原始提示词/文案：${item.prompt}` : '',
+                                          ``,
+                                          `要求：`,
+                                          `1. 提炼清晰可复现的步骤（steps）与下次复用只需替换的槽位（editable_slots，例如口播文案、代码动画风格、主色调或素材）；`,
+                                          `2. 给出 2-4 个自然好记的触发关键词（triggers），方便我下次在对话里一提关键词就自动复用；`,
+                                          `3. 如有代码动画或剪辑 recipe 参数一并存入 code_anim / recipe，并设 status="active"。`,
+                                        ].filter(Boolean).join('\n')
+                                        setWorkNotice('已把「沉淀为模板」指令预填到新对话输入框，你点发送即可入库')
+                                        void askAi(prompt, { spaceId })
+                                      }}
+                                      aria-label={'存为模板 ' + title}
+                                    >
+                                      存为模板
+                                    </button>
+                                  ) : null}
+                                  {group === 'avatar' && !active ? (
+                                    <button
+                                      type="button"
+                                      className={css.workPublish}
+                                      onClick={() => void sendWorkToEdit(item)}
+                                      disabled={workEditing === item.id}
+                                      aria-label={'去剪辑 ' + title}
+                                    >
+                                      {workEditing === item.id ? '准备中…' : '去剪辑'}
                                     </button>
                                   ) : null}
                                   {canPublish ? (
@@ -4867,7 +5944,11 @@ export function DigitalHumanPanel({ sendToChat, askAi }: { sendToChat?: SendToCh
             <div className={css.modelBar}>
               <span className={css.modelLabel}>{isImage ? '当前图片模型' : '当前数字人模型'}</span>
               <button type="button" className={css.modelPill} onClick={() => setPicker('model')} disabled={isImage && !imageModels.length}>
-                {isImage && !imageModels.length ? '暂无生图模型' : `${isImage ? imageModelLabel(modelCode) : modelCode} · ${kindLabel(kind)}`}
+                {isImage && !imageModels.length
+                  ? '暂无生图模型'
+                  : isVideo
+                    ? avatarModelMeta(modelCode).label
+                    : `${isImage ? imageModelLabel(modelCode) : modelCode} · ${kindLabel(kind)}`}
               </button>
             </div>
             {isImage && imageModelsNote && !imageModels.length ? <div className={css.error}>{imageModelsNote}</div> : null}
@@ -4956,19 +6037,35 @@ export function DigitalHumanPanel({ sendToChat, askAi }: { sendToChat?: SendToCh
                     <span className={css.composeCount}>{text.trim().length} ›</span>
                   </>
                 ) : (
-                  <div className={css.cloneFields}>
+                  <div
+                    className={css.cloneFields}
+                    data-native-file-drop="clone-inline"
+                    onDragOver={event => {
+                      event.preventDefault()
+                      event.dataTransfer.dropEffect = 'copy'
+                    }}
+                    onDrop={event => {
+                      event.preventDefault()
+                      const file = Array.from(event.dataTransfer.files || []).find(item => item && item.size > 0)
+                      if (!file) return
+                      if (kind === 'xdh-avatar-clone' || kind === 'xdh-voice-clone') handleClonePick(file, kind)
+                      else void uploadLocalFile(file)
+                    }}
+                  >
                     <input className={css.cloneInput} value={name} onChange={event => setName(event.target.value)} placeholder="名称，例如：我的数字人" />
-                    <input className={css.cloneInput} value={sampleUrl} onChange={event => setSampleUrl(event.target.value)} placeholder="公网素材地址 https://…" />
+                    <input className={css.cloneInput} value={sampleUrl} onChange={event => { setSampleUrl(event.target.value); setSampleKind('') }} placeholder="公网素材地址 https://…" />
                     <div className={css.uploadRow}>
                       <input
                         ref={cloneFileRef}
                         type="file"
-                        accept={kind === 'xdh-voice-clone' ? 'audio/*' : 'video/*,image/*'}
+                        accept={kind === 'xdh-voice-clone' ? 'audio/*,video/*' : 'video/*,image/*'}
                         className={css.uploadInput}
                         onChange={event => {
                           const file = event.target.files?.[0]
                           event.target.value = ''
-                          if (file) void uploadLocalFile(file)
+                          if (!file) return
+                          if (kind === 'xdh-avatar-clone' || kind === 'xdh-voice-clone') handleClonePick(file, kind)
+                          else void uploadLocalFile(file)
                         }}
                       />
                       <button
@@ -4986,12 +6083,17 @@ export function DigitalHumanPanel({ sendToChat, askAi }: { sendToChat?: SendToCh
                     {uploadError && <div className={css.uploadError}>{uploadError}</div>}
                     {sampleUrl && kind !== 'xdh-voice-clone' && (
                       <div className={css.clonePreview}>
-                        {canShowVideo(sampleUrl) ? <video src={sampleUrl} muted playsInline controls preload="metadata" /> : null}
-                        {canShowImage(sampleUrl) ? <img src={sampleUrl} alt="克隆素材预览" /> : null}
+                        {sampleKind === 'video' || (!sampleKind && canShowVideo(sampleUrl)) ? <video src={sampleUrl} muted playsInline controls preload="metadata" /> : null}
+                        {sampleKind === 'image' || (!sampleKind && canShowImage(sampleUrl)) ? <img src={sampleUrl} alt="克隆素材预览" /> : null}
+                      </div>
+                    )}
+                    {sampleUrl && kind === 'xdh-voice-clone' && (
+                      <div className={css.clonePreview}>
+                        <audio src={sampleUrl} controls preload="metadata" />
                       </div>
                     )}
                     <div className={css.cloneHint}>
-                      {kind === 'xdh-voice-clone' ? '上传一段 2-5 分钟清晰录音，或直接填公网地址' : '上传一段 2-5 分钟面部清晰的视频或图片，或直接填公网地址。克隆完成后会用第一帧做封面。'}
+                      {kind === 'xdh-voice-clone' ? '上传一段 2-5 分钟清晰录音，或把录音/带人声的视频拖进来，视频会自动提取音轨' : '上传一段 2-5 分钟面部清晰的视频或图片，或直接填公网地址；视频会先让你选一帧。'}
                     </div>
                   </div>
                 )}
@@ -5007,6 +6109,43 @@ export function DigitalHumanPanel({ sendToChat, askAi }: { sendToChat?: SendToCh
             </div>
 
             {error && <div className={css.error}>{error}</div>}
+            {assetRecovery && (
+              <div className={css.error} style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
+                <span>
+                  {assetRecovery.code === 'ASSET_RECLONING'
+                    ? `后台正在免扣费自动修复该${assetRecovery.kind === 'voice' ? '音色' : '形象'}（约 ${assetRecovery.retryAfterSec || 15} 秒），当前文案与选项已保留。`
+                    : `早期克隆${assetRecovery.kind === 'voice' ? '音色' : '形象'}缺少源素材无法自动迁移，当前文案与选项已保留。`}
+                </span>
+                <span style={{ display: 'inline-flex', gap: 6 }}>
+                  {assetRecovery.code === 'ASSET_RECLONING' && assetRecovery.assetId && (
+                    <button
+                      type="button"
+                      className={css.deskGhost}
+                      disabled={assetRepairBusy}
+                      onClick={() => void checkAssetRepair(assetRecovery.assetId!)}
+                    >
+                      {assetRepairBusy ? '检查中…' : '检查修复进度'}
+                    </button>
+                  )}
+                  {assetRecovery.code === 'ASSET_RECLONING' ? (
+                    <button type="button" className={css.deskGhost} disabled={busy} onClick={() => void submit()}>
+                      重试提交
+                    </button>
+                  ) : (
+                    <button
+                      type="button"
+                      className={css.deskGhost}
+                      onClick={() => {
+                        setCloneModalKind(assetRecovery.kind === 'voice' ? 'xdh-voice-clone' : 'xdh-avatar-clone')
+                        setCloneModalError('')
+                      }}
+                    >
+                      去重新克隆
+                    </button>
+                  )}
+                </span>
+              </div>
+            )}
 
             <div className={css.composeBottom}>
               <div className={css.toolChips}>
@@ -5028,8 +6167,34 @@ export function DigitalHumanPanel({ sendToChat, askAi }: { sendToChat?: SendToCh
                     <Glyph name="copy" size={14} />复制文案
                   </button>
                 ) : null}
+                {isVideo || isAudio ? (
+                  <button
+                    type="button"
+                    className={css.toolChip}
+                    disabled={!text.trim() || aiHandoffBusy || busy}
+                    title={text.trim() ? '复制完整制作单，可发给 AI' : '先写口播文案'}
+                    onClick={() => void copyAiPrompt()}
+                  >
+                    <Glyph name="copy" size={14} />复制提示词
+                  </button>
+                ) : null}
               </div>
               <div className={css.composeActions}>
+                {isVideo || isAudio ? (
+                  <button
+                    type="button"
+                    className={css.actionAi}
+                    disabled={!text.trim() || busy || aiHandoffBusy}
+                    title={text.trim() ? '在新对话中预填制作单，先润色、确认后再生成' : '先写口播文案'}
+                    onClick={() => void handoffToAi()}
+                  >
+                    <Glyph name="spark" size={16} />
+                    <span className={css.actionText}>
+                      <span>{aiHandoffBusy ? '正在打开…' : '交给 AI 制作'}</span>
+                      <small>先润色再确认</small>
+                    </span>
+                  </button>
+                ) : null}
                 <button ref={submitBtnRef} type="button" className={css.actionPrimary} disabled={busy || (isImage && !imageModels.length)} onClick={() => void submit()}>
                   <Glyph name="spark" size={16} />
                   <span className={css.actionText}>
@@ -5069,79 +6234,315 @@ export function DigitalHumanPanel({ sendToChat, askAi }: { sendToChat?: SendToCh
 
       <DigitalHumanDeskModal
         open={!!cloneModalKind}
-        title={cloneModalKind === 'xdh-voice-clone' ? '克隆新音色' : '克隆新形象'}
-        onClose={() => { if (!cloneModalBusy) setCloneModalKind(null) }}
-        maxWidth={560}
+        title={cloneModalKind === 'xdh-voice-clone'
+          ? '克隆新音色'
+          : (avatarModelNeedsClone(cloneModelCode) ? '克隆新形象（视频数字人）' : `添加新形象（${avatarModelMeta(cloneModelCode).shortType} · 免克隆）`)}
+        onClose={() => { if (!cloneModalBusy) { setCloneModalKind(null); closeFramePick(); closeAudioPick() } }}
+        maxWidth={cloneModalKind === 'xdh-avatar-clone' && sampleUrl ? 840 : 560}
+        closeOnEscape={!framePick && !audioPick}
+        onFileDrop={file => { if (cloneModalKind) handleClonePick(file, cloneModalKind) }}
+        dropHint={cloneModalKind === 'xdh-voice-clone'
+          ? '松开，直接用这段录音克隆'
+          : (avatarModelMedia(cloneModelCode) === 'image' ? '松开，上传这张照片（视频将自动进入截帧）' : '松开，直接上传这段视频')}
       >
-        {cloneModalKind ? (
-          <div style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
-            <div className={css.cloneFields}>
-              <input
-                className={css.cloneInput}
-                value={name}
-                onChange={event => setName(event.target.value)}
-                placeholder={cloneModalKind === 'xdh-voice-clone' ? '音色名称，例如：老板口播声线' : '形象名称，例如：门店口播形象'}
-              />
-              <input
-                className={css.cloneInput}
-                value={sampleUrl}
-                onChange={event => setSampleUrl(event.target.value)}
-                placeholder="公网素材地址 https://…"
-              />
-              <div className={css.uploadRow}>
+        {cloneModalKind ? (() => {
+          const avatarMedia = avatarModelMedia(cloneModelCode)
+          const avatarNeedsClone = avatarModelNeedsClone(cloneModelCode)
+          const avatarMeta = avatarModelMeta(cloneModelCode)
+          return (
+          <div className={css.cloneModalBody}>
+            <div className={css.cloneGuide}>
+              <span className={css.cloneGuideIcon} aria-hidden><Glyph name="spark" size={16} /></span>
+              <span>
+                {cloneModalKind === 'xdh-voice-clone'
+                  ? '上传一段清晰人声录音即可克隆专属音色；拖入视频会自动提取音轨。'
+                  : avatarMedia === 'image'
+                    ? 'XPro 为照片数字人（免克隆）：只能上传单张清晰正面照片，保存后直接用来生成口播视频。'
+                    : avatarNeedsClone
+                      ? `${cloneModelCode} 为视频数字人：只能上传人物口播视频（mp4 / mov），提交后克隆成专属数字人形象。`
+                      : 'Max 为免克隆视频数字人：只能上传人物口播视频（mp4 / mov），保存后合成视频时直接驱动。'}
+              </span>
+            </div>
+            <div className={css.cloneBody} data-split={cloneModalKind === 'xdh-avatar-clone' && sampleUrl ? 'true' : undefined}>
+              {cloneModalKind === 'xdh-avatar-clone' && sampleUrl ? (
+                <aside className={css.clonePreviewPane}>
+                  <div className={css.clonePreviewHead}>
+                    <b>素材预览</b>
+                    <span>完整显示，不裁脸</span>
+                  </div>
+                  <div className={css.clonePreviewFrame}>
+                    {sampleKind === 'video' || (!sampleKind && canShowVideo(sampleUrl)) ? <video src={sampleUrl} muted playsInline controls preload="metadata" /> : null}
+                    {sampleKind === 'image' || (!sampleKind && canShowImage(sampleUrl)) ? <img src={sampleUrl} alt="克隆素材预览" /> : null}
+                  </div>
+                  <span className={css.clonePreviewHint}>确认正脸、光线和遮挡情况，再保存或开始克隆。</span>
+                </aside>
+              ) : null}
+              <div className={css.cloneFields}>
+              {cloneModalKind === 'xdh-avatar-clone' ? (
+                <label className={css.cloneField}>
+                  <span className={css.cloneLabel}>数字人模型（决定上传视频还是图片）<em className={css.cloneRequired}>*</em></span>
+                  <select
+                    className={css.select}
+                    value={cloneModelCode}
+                    onChange={event => {
+                      const nextCode = event.target.value
+                      const prevMedia = avatarModelMedia(cloneModelCode)
+                      const nextMedia = avatarModelMedia(nextCode)
+                      setCloneModelCode(nextCode)
+                      setUploadError('')
+                      setCloneModalError('')
+                      if (prevMedia !== nextMedia && sampleUrl) {
+                        setSampleUrl('')
+                        setSampleKind('')
+                      }
+                    }}
+                  >
+                    {(MODELS[cloneModalKind] || []).map(code => (
+                      <option key={code} value={code}>{avatarModelMeta(code).label}</option>
+                    ))}
+                  </select>
+                  <span className={css.cloneFieldHint}>{avatarMeta.desc}</span>
+                </label>
+              ) : null}
+
+              <label className={css.cloneField}>
+                <span className={css.cloneLabel}>
+                  {cloneModalKind === 'xdh-voice-clone' ? '音色名称' : '形象名称'}
+                  <em className={css.cloneRequired}>*</em>
+                </span>
+                <input
+                  className={css.cloneInput}
+                  value={name}
+                  onChange={event => { setName(event.target.value); setCloneModalError('') }}
+                  placeholder={cloneModalKind === 'xdh-voice-clone' ? '例如：老板口播声线' : '例如：门店口播形象'}
+                />
+                <span className={css.cloneFieldHint}>
+                  用于在{cloneModalKind === 'xdh-voice-clone' ? '音色库' : '形象库'}里识别，不会出现在视频里。
+                </span>
+              </label>
+
+              <div className={css.cloneField}>
+                <span className={css.cloneLabel}>
+                  {cloneModalKind === 'xdh-voice-clone'
+                    ? '素材来源'
+                    : avatarMedia === 'image' ? '人物照片（仅限图片）' : '口播视频（仅限视频）'}
+                  <em className={css.cloneRequired}>*</em>
+                </span>
+                <span className={css.cloneFieldHint}>本地上传和公网链接二选一；上传文件后会自动填入地址。</span>
+                <button
+                  type="button"
+                  className={css.cloneDropZone}
+                  data-ready={sampleUrl ? 'on' : undefined}
+                  disabled={uploading || uploadStatus?.configured === false}
+                  onClick={() => cloneFileRef.current?.click()}
+                >
+                  <span className={css.cloneDropIcon} aria-hidden>
+                    <Glyph name={cloneModalKind === 'xdh-voice-clone' ? 'voice' : (avatarMedia === 'image' ? 'image' : 'video')} size={24} />
+                  </span>
+                  <span className={css.cloneDropTitle}>
+                    {uploading
+                      ? '正在上传…'
+                      : uploadStatus?.configured === false
+                        ? '本地上传暂不可用'
+                        : sampleUrl
+                          ? '已添加素材，点击可更换'
+                          : cloneModalKind === 'xdh-voice-clone'
+                            ? '点击选择录音 / 视频'
+                            : avatarMedia === 'image' ? '点击选择人物照片（jpg / png）' : '点击选择口播视频（mp4 / mov）'}
+                  </span>
+                  <span className={css.cloneDropHint}>或直接把文件拖进这个窗口</span>
+                  <span className={css.cloneDropMeta}>
+                    {cloneModalKind === 'xdh-voice-clone'
+                      ? '支持 mp3 / wav / m4a / mp4 / mov；视频会自动提取音轨。'
+                      : avatarMedia === 'image'
+                        ? '仅支持 jpg / png / webp 照片（也可拖入视频自动截一帧作为照片）。'
+                        : '仅支持 mp4 / mov 视频（≤ 200MB），视频数字人不能传图片。'}
+                  </span>
+                </button>
                 <input
                   ref={cloneFileRef}
                   type="file"
-                  accept={cloneModalKind === 'xdh-voice-clone' ? 'audio/*' : 'video/*,image/*'}
+                  accept={cloneModalKind === 'xdh-voice-clone' ? 'audio/*,video/*' : (avatarMedia === 'image' ? 'image/*' : 'video/*')}
                   className={css.uploadInput}
                   onChange={event => {
                     const file = event.target.files?.[0]
                     event.target.value = ''
-                    if (file) void uploadLocalFile(file)
+                    if (file && cloneModalKind) handleClonePick(file, cloneModalKind)
                   }}
                 />
-                <button
-                  type="button"
-                  className={css.uploadBtn}
-                  disabled={uploading || uploadStatus?.configured === false}
-                  onClick={() => cloneFileRef.current?.click()}
-                >
-                  {uploading ? '上传中…' : '选择本地文件'}
-                </button>
                 {uploadStatus?.configured === false ? (
                   <span className={css.cloneHint}>{uploadStatus.error || '七牛云未配置，请在 XiaocongAPI 管理端设置'}</span>
                 ) : null}
               </div>
+
+              <div className={css.cloneOr}><span>或粘贴公网链接</span></div>
+              <input
+                className={css.cloneInput}
+                aria-label="公网素材地址"
+                value={sampleUrl}
+                onChange={event => { setSampleUrl(event.target.value); setSampleKind(''); setCloneModalError('') }}
+                placeholder="https://…"
+              />
+
               {uploadError ? <div className={css.uploadError}>{uploadError}</div> : null}
-              {sampleUrl && cloneModalKind === 'xdh-avatar-clone' ? (
+              {sampleUrl && cloneModalKind === 'xdh-voice-clone' ? (
                 <div className={css.clonePreview}>
-                  {canShowVideo(sampleUrl) ? <video src={sampleUrl} muted playsInline controls preload="metadata" /> : null}
-                  {canShowImage(sampleUrl) ? <img src={sampleUrl} alt="克隆素材预览" /> : null}
+                  <audio src={sampleUrl} controls preload="metadata" />
                 </div>
               ) : null}
-              <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
-                <span style={{ fontSize: 13, color: 'var(--ink2)', whiteSpace: 'nowrap' }}>克隆模型</span>
-                <select
-                  className={css.select}
-                  value={cloneModelCode}
-                  onChange={event => setCloneModelCode(event.target.value)}
-                >
-                  {(MODELS[cloneModalKind] || []).map(code => (
-                    <option key={code} value={code}>{code}</option>
-                  ))}
-                </select>
-              </div>
+
+              {cloneModalKind === 'xdh-voice-clone' ? (
+                <label className={css.cloneField}>
+                  <span className={css.cloneLabel}>克隆模型</span>
+                  <select
+                    className={css.select}
+                    value={cloneModelCode}
+                    onChange={event => setCloneModelCode(event.target.value)}
+                  >
+                    {(MODELS[cloneModalKind] || []).map(code => (
+                      <option key={code} value={code}>{code}</option>
+                    ))}
+                  </select>
+                  <span className={css.cloneFieldHint}>按当前 NiwaAI 账号已开通的声音服务商选择。</span>
+                </label>
+              ) : null}
+
               <div className={css.cloneHint}>
                 {cloneModalKind === 'xdh-voice-clone'
-                  ? '上传一段 2–5 分钟清晰录音，或直接填公网音频地址；克隆完成后会自动出现在音色库。'
-                  : '上传一段 2–5 分钟面部清晰的视频或图片，或直接填公网地址；克隆完成后会自动出现在形象库。'}
+                  ? '建议单人、环境安静、无背景音乐；吐字越清晰，克隆效果越稳。'
+                  : '建议正脸、光线均匀、不遮挡面部。'}
               </div>
             </div>
+            </div>
             {cloneModalError ? <div className={css.error}>{cloneModalError}</div> : null}
-            <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 8 }}>
-              <button type="button" className={css.deskGhost} disabled={cloneModalBusy} onClick={() => setCloneModalKind(null)}>取消</button>
-              <button type="button" className={css.deskPrimary} disabled={cloneModalBusy || uploading} onClick={() => void submitClone()}>
-                {cloneModalBusy ? '提交中…' : (cloneModalKind === 'xdh-voice-clone' ? '开始克隆音色' : '开始克隆形象')}
+            <div className={css.cloneActions}>
+              {cloneReadyHint ? <span className={css.cloneSubmitHint}>{cloneReadyHint}</span> : null}
+              <button type="button" className={css.deskGhost} disabled={cloneModalBusy} onClick={() => { setCloneModalKind(null); closeFramePick(); closeAudioPick() }}>取消</button>
+              <button type="button" className={css.deskPrimary} disabled={!cloneCanSubmit} onClick={() => void submitClone()}>
+                {cloneModalBusy
+                  ? '提交中…'
+                  : cloneModalKind === 'xdh-voice-clone'
+                    ? '开始克隆音色'
+                    : avatarNeedsClone ? '开始克隆形象' : (avatarMedia === 'image' ? '保存照片形象' : '保存视频形象')}
+              </button>
+            </div>
+          </div>
+          )
+        })() : null}
+      </DigitalHumanDeskModal>
+
+      <DigitalHumanDeskModal
+        open={!!framePick}
+        title="从视频里取一帧"
+        onClose={() => { if (!frameBusy) closeFramePick() }}
+        maxWidth={640}
+        onFileDrop={file => { closeFramePick(); handleClonePick(file, 'xdh-avatar-clone') }}
+        dropHint="松开，换这个视频/图片"
+      >
+        {framePick ? (
+          <div className={css.framePicker}>
+            <video
+              ref={frameVideoRef}
+              className={css.frameVideo}
+              src={framePick.url}
+              muted
+              playsInline
+              controls
+              preload="metadata"
+              onLoadedMetadata={event => {
+                const video = event.currentTarget
+                const duration = Number.isFinite(video.duration)
+                  ? video.duration
+                  : (video.seekable.length > 0 ? video.seekable.end(video.seekable.length - 1) : 0)
+                setFrameDuration(duration)
+                const start = duration > 0 ? Math.min(duration * 0.2, Math.max(0, duration - 0.05)) : 0
+                video.currentTime = start
+                setFrameTime(start)
+              }}
+              onTimeUpdate={event => setFrameTime(event.currentTarget.currentTime)}
+            />
+            <div className={css.frameScrub}>
+              <input
+                type="range"
+                min={0}
+                max={frameDuration || 0}
+                step={0.04}
+                value={Math.min(frameTime, frameDuration || 0)}
+                onChange={event => {
+                  const next = Number(event.target.value)
+                  setFrameTime(next)
+                  if (frameVideoRef.current) frameVideoRef.current.currentTime = next
+                }}
+              />
+              <span className={css.frameTime}>{formatClock(frameTime)} / {formatClock(frameDuration)}</span>
+            </div>
+            <div className={css.frameTip}>
+              拖到脸最清楚、正对镜头的一帧，再点「取这一帧」。只上传这张截图，不会上传整段视频，入库更快，也不会因为视频太大失败。
+            </div>
+            {uploadError ? <div className={css.uploadError}>{uploadError}</div> : null}
+            <div className={css.frameActions}>
+              <button type="button" className={css.deskGhost} disabled={frameBusy} onClick={closeFramePick}>取消</button>
+              <button type="button" className={css.deskGhost} disabled={frameBusy || uploading} onClick={() => void cloneFromWholeVideo()}>
+                用整段视频克隆
+              </button>
+              <button type="button" className={css.deskPrimary} disabled={frameBusy || uploading} onClick={() => void captureFrame()}>
+                {frameBusy ? '取帧中…' : '取这一帧作为形象'}
+              </button>
+            </div>
+          </div>
+        ) : null}
+      </DigitalHumanDeskModal>
+
+      <DigitalHumanDeskModal
+        open={!!audioPick}
+        title="从视频里提取音色"
+        onClose={() => { if (!audioBusy) closeAudioPick() }}
+        maxWidth={640}
+        closeOnEscape={!audioBusy}
+        onFileDrop={file => { closeAudioPick(); handleClonePick(file, 'xdh-voice-clone') }}
+        dropHint="松开，换这段录音/视频"
+      >
+        {audioPick ? (
+          <div className={css.framePicker}>
+            <video
+              ref={audioVideoRef}
+              className={css.frameVideo}
+              src={audioPick.url}
+              controls
+              playsInline
+              preload="metadata"
+              onLoadedMetadata={event => {
+                const video = event.currentTarget
+                const duration = Number.isFinite(video.duration)
+                  ? video.duration
+                  : (video.seekable.length > 0 ? video.seekable.end(video.seekable.length - 1) : 0)
+                setAudioDuration(duration)
+                setAudioStart(0)
+              }}
+            />
+            <div className={css.frameScrub}>
+              <input
+                type="range"
+                min={0}
+                max={Math.max(0, audioDuration - 10)}
+                step={0.1}
+                value={Math.min(audioStart, Math.max(0, audioDuration - 10))}
+                onChange={event => setAudioStart(Number(event.target.value))}
+              />
+              <span className={css.frameTime}>
+                从 {formatClock(audioStart)}
+              </span>
+            </div>
+            <div className={css.frameTip}>
+              将提取 <b>{formatClock(audioStart)} – {formatClock(Math.min(audioDuration || audioStart + 300, audioStart + 300))}</b> 的声音，最多 5 分钟。
+              用应用自带的 ffmpeg 在本机提取，只上传提取后的单声道 MP3，不上传整段视频，也不走 AI。
+              尽量选只有人声、少背景音乐的片段，建议 2–5 分钟；如果人声在视频后面，先把开始时间拖过去。
+            </div>
+            {uploadError ? <div className={css.uploadError}>{uploadError}</div> : null}
+            <div className={css.frameActions}>
+              <button type="button" className={css.deskGhost} disabled={audioBusy} onClick={closeAudioPick}>取消</button>
+              <button type="button" className={css.deskPrimary} disabled={audioBusy || !audioDuration} onClick={() => void extractVoiceFromVideo()}>
+                {audioBusy ? '提取中…' : '提取这段音频'}
               </button>
             </div>
           </div>
@@ -5406,6 +6807,14 @@ export function DigitalHumanPanel({ sendToChat, askAi }: { sendToChat?: SendToCh
                       >
                         {restyleSaved[url] ? '已存进素材柜' : '存进素材柜'}
                       </button>
+                      <button
+                        type="button"
+                        className={`${css.deskPrimary} ${css.restyleUseBtn}`}
+                        onClick={() => void useRestyleAsAvatar(url)}
+                        disabled={Boolean(restyleAvatarBusy)}
+                      >
+                        {restyleAvatarBusy === url ? '正在设为形象…' : '用作数字人形象'}
+                      </button>
                       <a className={css.restyleLink} href={url} target="_blank" rel="noreferrer">打开原图</a>
                     </div>
                   </figure>
@@ -5427,9 +6836,13 @@ export function DigitalHumanPanel({ sendToChat, askAi }: { sendToChat?: SendToCh
           >
             <div className={css.pickerHead}>
               <div>
-                <h3>{picker === 'model' ? (isImage ? '选择图片模型' : '选择数字人模型') : picker === 'avatar' ? '选择数字人形象' : '选择音色'}</h3>
+                <h3>{picker === 'model' ? (isImage ? '选择图片模型' : '选择数字人模型') : picker === 'avatar' ? (isVideo ? `选择${avatarModelMeta(modelCode).shortType}形象` : '选择数字人形象') : '选择音色'}</h3>
                 <div className={css.muted}>
-                  {picker === 'model' ? (isImage ? (imageModels.length ? `${imageModels.length} 个小葱 API 生图模型` : (imageModelsNote || '还没有生图模型')) : `${kindLabel(kind)}可用模型`) : `本地资源库 · ${visibleResources.length} 个`}
+                  {picker === 'model'
+                    ? (isImage ? (imageModels.length ? `${imageModels.length} 个小葱 API 生图模型` : (imageModelsNote || '还没有生图模型')) : `${kindLabel(kind)}可用模型（视频数字人只能配视频，照片数字人只能配图片）`)
+                    : picker === 'avatar' && isVideo
+                      ? `当前模型 ${modelCode}（${avatarModelMeta(modelCode).shortType}）· 已匹配 ${visibleResources.length} 个`
+                      : `本地资源库 · ${visibleResources.length} 个`}
                 </div>
               </div>
               <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
@@ -5444,7 +6857,7 @@ export function DigitalHumanPanel({ sendToChat, askAi }: { sendToChat?: SendToCh
                       void openCompanyAssets(spaceId, targetTab)
                     }}
                   >
-                    {picker === 'voice' ? '去音色库管理 / 克隆 →' : '去形象库克隆 / 换装 →'}
+                    {picker === 'voice' ? '去音色库管理 / 克隆 →' : '去形象库管理 / 添加 →'}
                   </button>
                 ) : null}
                 <button type="button" className={css.pickerClose} onClick={() => setPicker(null)} aria-label="关闭">×</button>
@@ -5453,17 +6866,24 @@ export function DigitalHumanPanel({ sendToChat, askAi }: { sendToChat?: SendToCh
             <div className={css.pickerBody}>
               {picker === 'model' ? (
                 <div className={css.modelGrid}>
-                  {models.map(code => (
-                    <button
-                      key={code}
-                      type="button"
-                      className={code === modelCode ? `${css.modelCard} ${css.modelCardOn}` : css.modelCard}
-                      onClick={() => { setModelCode(code); setPicker(null) }}
-                    >
-                      <b>{isImage ? imageModelLabel(code) : code}</b>
-                      <span>{isImage ? code : kindLabel(kind)}</span>
-                    </button>
-                  ))}
+                  {models.map(code => {
+                    const meta = isVideo ? avatarModelMeta(code) : null
+                    return (
+                      <button
+                        key={code}
+                        type="button"
+                        className={code === modelCode ? `${css.modelCard} ${css.modelCardOn}` : css.modelCard}
+                        onClick={() => {
+                          if (isVideo) selectVideoModel(code)
+                          else setModelCode(code)
+                          setPicker(null)
+                        }}
+                      >
+                        <b>{isImage ? imageModelLabel(code) : (meta ? meta.label : code)}</b>
+                        <span>{isImage ? code : (meta ? meta.desc : kindLabel(kind))}</span>
+                      </button>
+                    )
+                  })}
                 </div>
               ) : (
                 <>
@@ -5471,7 +6891,11 @@ export function DigitalHumanPanel({ sendToChat, askAi }: { sendToChat?: SendToCh
                 <div className={css.pickerEmpty}>{resourceError}</div>
               ) : visibleResources.length === 0 ? (
                 <div className={css.pickerEmpty}>
-                  <div>还没有保存的{picker === 'avatar' ? '形象' : '音色'}。</div>
+                  <div>
+                    {picker === 'avatar' && isVideo
+                      ? `还没有匹配 ${modelCode}（${avatarModelMeta(modelCode).shortType}）的形象。`
+                      : `还没有保存的${picker === 'avatar' ? '形象' : '音色'}。`}
+                  </div>
                   <button
                     type="button"
                     className={css.deskPrimary}
@@ -5479,10 +6903,12 @@ export function DigitalHumanPanel({ sendToChat, askAi }: { sendToChat?: SendToCh
                     onClick={() => {
                       const targetClone = picker === 'voice' ? 'xdh-voice-clone' : 'xdh-avatar-clone'
                       setPicker(null)
-                      openCloneModal(targetClone)
+                      openCloneModal(targetClone, picker === 'avatar' && isVideo ? modelCode : undefined)
                     }}
                   >
-                    + 立即克隆{picker === 'avatar' ? '新形象' : '新音色'}
+                    {picker === 'voice'
+                      ? '+ 立即克隆新音色'
+                      : `+ 添加 ${modelCode} ${avatarModelMeta(modelCode).shortType}形象`}
                   </button>
                 </div>
               ) : (
@@ -5490,6 +6916,7 @@ export function DigitalHumanPanel({ sendToChat, askAi }: { sendToChat?: SendToCh
                   {visibleResources.map(resource => {
                     const id = picker === 'avatar' ? avatarResourceID(resource) : voiceResourceID(resource)
                     const selected = picker === 'avatar' ? avatarId === id : voiceId === id
+                    const mediaTag = picker === 'avatar' ? (avatarResourceMedia(resource) === 'image' ? '照片数字人' : '视频数字人') : ''
                     return (
                       <div
                         key={`${resource.source || 'local'}-${id || resource.name}`}
@@ -5520,6 +6947,7 @@ export function DigitalHumanPanel({ sendToChat, askAi }: { sendToChat?: SendToCh
                         <span className={css.resourceName}>{resource.name || id}</span>
                         <span className={css.resourceMeta}>
                           {Number(resource.is_default) === 1 ? <span className={css.resourceBadge}>默认</span> : null}
+                          {mediaTag ? <span>{mediaTag}</span> : null}
                           {resource.model_code && <span>{resource.model_code}</span>}
                           <span>{id}</span>
                           {resource.width && resource.height ? <span>{resource.width}×{resource.height}</span> : null}

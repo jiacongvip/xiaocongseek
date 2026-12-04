@@ -118,12 +118,145 @@ const STOP = new Set([
 
 export type IndustryHotboardSource = 'override' | 'brief' | 'fallback'
 
+export type IndustryHotboardPlatform = 'xhs' | 'dy'
+
+export function isIndustryHotboardPlatform(value: unknown): value is IndustryHotboardPlatform {
+  return value === 'xhs' || value === 'dy'
+}
+
 export type IndustryHotboardPreview = {
   query: string
   parts: string[]
   usedFallback: boolean
   source: IndustryHotboardSource
 }
+
+export type IndustryTopicDirection = {
+  id: string
+  title: string
+  angle: string
+  query: string
+  keywords: string[]
+  platforms: Array<'dy' | 'xhs'>
+}
+
+export type IndustryTopicPlan = {
+  source: 'ai' | 'fallback'
+  model?: string
+  directions: IndustryTopicDirection[]
+}
+
+function cleanTopicText(value: unknown, max = 120): string {
+  return String(value || '').replace(/\s+/g, ' ').trim().slice(0, max)
+}
+
+function normalizeTopicPlatforms(value: unknown): Array<'dy' | 'xhs'> {
+  const raw = Array.isArray(value) ? value : []
+  const picked = raw
+    .map((item) => String(item || '').trim().toLowerCase())
+    .map((item) => (item === 'douyin' || item === 'dy' || item === '抖音' ? 'dy' : item === 'xhs' || item === 'xiaohongshu' || item === '小红书' ? 'xhs' : ''))
+    .filter(Boolean) as Array<'dy' | 'xhs'>
+  return picked.length ? [...new Set(picked)] : ['dy', 'xhs']
+}
+
+function fallbackTopicDirections(brief: Partial<ClientBrief> | null | undefined, spaceName?: string): IndustryTopicDirection[] {
+  const preview = resolveIndustryHotboardQuery({ spaceName, brief })
+  const base = preview.parts[0] || '行业'
+  const pains = String(brief?.pains || '')
+    .split(/[\n\r/；;]+/)
+    .map((item) => cleanTopicText(item, 50))
+    .filter(Boolean)
+  const themes: Array<{ title: string; angle: string; suffix: string[] }> = [
+    {
+      title: '模板小程序的隐形收费',
+      angle: pains[0] ? `直接从客户原话里的坑切入：${pains[0]}` : '用“低价模板 + 后续加钱”的行业现象，筛出正在比价的客户。',
+      suffix: ['模板', '收费', '坑'],
+    },
+    {
+      title: '小程序做出来没人用',
+      angle: pains[1] ? `击中第二个高频痛点：${pains[1]}` : '讲清楚“做完不等于有人用”，给出可执行的引流动作。',
+      suffix: ['没人用', '引流', '获客'],
+    },
+    {
+      title: '本地商家到底要不要做小程序',
+      angle: `面向${brief?.audience ? cleanTopicText(brief.audience, 30) : '本地个体商家'}，用算账的方式讲清楚什么情况下值得做。`,
+      suffix: ['本地', '商家', '值不值'],
+    },
+    {
+      title: '自己的小程序和平台店铺有什么区别',
+      angle: '用“客人和数据到底留在谁手里”做判断标准，适合建立信任和专业身份。',
+      suffix: ['自己的小程序', '平台', '区别'],
+    },
+  ]
+  return themes.map((item, index) => {
+    const keywords = [...new Set([base, ...item.suffix].filter(Boolean))]
+    return {
+      id: `topic-${index + 1}`,
+      title: item.title,
+      angle: item.angle,
+      query: keywords.join(' '),
+      keywords,
+      platforms: ['dy', 'xhs'] as Array<'dy' | 'xhs'>,
+    }
+  })
+}
+
+export function normalizeIndustryTopicPlan(
+  raw: any,
+  brief: Partial<ClientBrief> | null | undefined,
+  spaceName?: string,
+): IndustryTopicPlan {
+  const rows = Array.isArray(raw?.directions)
+    ? raw.directions
+    : Array.isArray(raw?.topics)
+      ? raw.topics
+      : Array.isArray(raw?.data?.directions)
+        ? raw.data.directions
+        : []
+  const directions: IndustryTopicDirection[] = []
+  for (const [index, row] of rows.slice(0, 6).entries()) {
+    if (!row || typeof row !== 'object') continue
+    const title = cleanTopicText(row.title || row.topic || row.name, 32)
+    if (!title) continue
+    const rawKeywords = Array.isArray(row.keywords)
+      ? row.keywords
+      : String(row.query || '').split(/[\s,，、]+/)
+    const keywords: string[] = [...new Set<string>(
+      rawKeywords
+        .map((item: any) => cleanTopicText(item, 16))
+        .filter((item: string): item is string => Boolean(item)),
+    )].slice(0, 6)
+    const query = cleanTopicText(row.query || keywords.join(' '), 60)
+    if (!query) continue
+    directions.push({
+      id: cleanTopicText(row.id, 48) || `topic-${index + 1}`,
+      title,
+      angle: cleanTopicText(row.angle || row.why || row.reason, 160),
+      query,
+      keywords: keywords.length ? keywords : query.split(/\s+/).filter(Boolean).slice(0, 6),
+      platforms: normalizeTopicPlatforms(row.platforms || row.platform),
+    })
+    if (directions.length >= 5) break
+  }
+  if (directions.length >= 3) return { source: 'ai', directions }
+  const fallback = fallbackTopicDirections(brief, spaceName)
+  // 模型只给了 1-2 个方向时，用本地模板补齐，避免第二步空着。
+  const merged = [...directions]
+  for (const item of fallback) {
+    if (merged.length >= 4) break
+    if (merged.some((row) => row.title === item.title)) continue
+    merged.push({ ...item, id: `topic-${merged.length + 1}` })
+  }
+  return { source: directions.length ? 'ai' : 'fallback', directions: merged.slice(0, 5) }
+}
+
+export function fallbackIndustryTopicPlan(
+  brief: Partial<ClientBrief> | null | undefined,
+  spaceName?: string,
+): IndustryTopicPlan {
+  return { source: 'fallback', directions: fallbackTopicDirections(brief, spaceName) }
+}
+
 
 export type IndustryHotHit = {
   rank: number
@@ -176,7 +309,32 @@ export function resolveIndustryHotboardQuery(input: {
     const parts = query.split(/[\s,，、]+/).filter(Boolean).slice(0, 3)
     return { query, parts: parts.length ? parts : [query], usedFallback: false, source: 'override' }
   }
-  const blob = [input.brief?.identity, input.brief?.business, input.brief?.audience, input.spaceName]
+  // 公司档案里已经填过的「核心关键词/常带话题」优先级最高。
+  // 老板自己写的词，比我们猜的行业词更贴近真实业务。
+  const explicitKeywords = String(input.brief?.keywords || '')
+    .split(/[\s,，、/|；;。.!！？?·\-—_#]+/)
+    .map((token) => token.trim())
+    .filter((token) => token.length >= 2 && token.length <= 12)
+    .filter((token) => /[\u4e00-\u9fff]/.test(token))
+    .filter((token, index, list) => list.indexOf(token) === index)
+    .slice(0, 3)
+  if (explicitKeywords.length) {
+    return {
+      query: joinQuery(explicitKeywords),
+      parts: explicitKeywords,
+      usedFallback: false,
+      source: 'brief',
+    }
+  }
+  const blob = [
+    input.brief?.identity,
+    input.brief?.business,
+    input.brief?.brand,
+    input.brief?.pains,
+    input.brief?.proof,
+    input.brief?.audience,
+    input.spaceName,
+  ]
     .map((value) => String(value || '').trim())
     .filter(Boolean)
     .join(' ')
@@ -215,12 +373,24 @@ export function resolveIndustryHotboardQuery(input: {
 
 function parseCount(value: unknown): number {
   if (value == null || value === '') return 0
-  const n = Number(String(value).replace(/,/g, '').trim())
-  return Number.isFinite(n) ? n : 0
+  const text = String(value).replace(/,/g, '').trim()
+  const matched = text.match(/^([0-9]+(?:\.[0-9]+)?)\s*(万|w|W|亿|千|k|K)?\+?$/)
+  if (!matched) return 0
+  const base = Number(matched[1])
+  if (!Number.isFinite(base)) return 0
+  const unit = matched[2]
+  const multiplier = unit === '万' || unit === 'w' || unit === 'W'
+    ? 10_000
+    : unit === '亿'
+      ? 100_000_000
+      : unit === '千' || unit === 'k' || unit === 'K'
+        ? 1_000
+        : 1
+  return base * multiplier
 }
 
 export function rankIndustrySampleHits(hits: KeywordSearchHit[] | undefined): IndustryHotHit[] {
-  const list = Array.isArray(hits) ? hits.slice(0, 10) : []
+  const list = Array.isArray(hits) ? hits : []
   return list
     .map((hit) => {
       const liked = parseCount(hit.likedCount)
@@ -242,44 +412,70 @@ export function rankIndustrySampleHits(hits: KeywordSearchHit[] | undefined): In
       }
     })
     .sort((a, b) => b.engagementScore - a.engagementScore)
+    .slice(0, 10)
     .map((row, index) => ({ ...row, rank: index + 1 }))
 }
 
-export function industryHotboardPath(spaceId: string): string {
+function legacyIndustryHotboardPath(spaceId: string): string {
   if (!isSpaceId(spaceId)) throw new Error('非法空间')
   return join(spaceAssetRoot(spaceId), 'industry-hotboard.json')
 }
 
-export function loadIndustryHotboard(spaceId: string): IndustryHotboardSnapshot | null {
-  const path = industryHotboardPath(spaceId)
-  if (!existsSync(path)) return null
-  try {
-    const raw = JSON.parse(readFileSync(path, 'utf8'))
-    if (!raw || raw.version !== 1 || !Array.isArray(raw.hits)) return null
-    return {
-      version: 1,
-      spaceId,
-      query: String(raw.query || ''),
-      parts: Array.isArray(raw.parts) ? raw.parts.map((item: unknown) => String(item || '')).filter(Boolean) : [],
-      usedFallback: !!raw.usedFallback,
-      source: raw.source === 'override' || raw.source === 'brief' ? raw.source : 'fallback',
-      platform: (['xhs', 'dy', 'ks', 'bili', 'wb'].includes(String(raw.platform)) ? raw.platform : 'xhs') as McPlatform,
-      collectedAt: Number(raw.collectedAt) || 0,
-      officialHotSearch: false,
-      sourceKind: 'keyword_search',
-      sortNote: String(raw.sortNote || ''),
-      hits: rankIndustrySampleHits(raw.hits),
-      taskId: raw.taskId ? String(raw.taskId) : undefined,
-    }
-  } catch {
-    return null
+export function industryHotboardPath(spaceId: string, platform: IndustryHotboardPlatform = 'xhs'): string {
+  if (!isSpaceId(spaceId)) throw new Error('非法空间')
+  return join(spaceAssetRoot(spaceId), `industry-hotboard-${platform}.json`)
+}
+
+function normalizeLoadedBoard(raw: any, spaceId: string): IndustryHotboardSnapshot | null {
+  if (!raw || raw.version !== 1 || !Array.isArray(raw.hits)) return null
+  const platform: IndustryHotboardPlatform | null = raw.platform === 'dy' || raw.platform === 'dy_index'
+    ? 'dy'
+    : raw.platform === 'xhs'
+      ? 'xhs'
+      : null
+  if (!platform) return null
+  return {
+    version: 1,
+    spaceId,
+    query: String(raw.query || ''),
+    parts: Array.isArray(raw.parts) ? raw.parts.map((item: unknown) => String(item || '')).filter(Boolean) : [],
+    usedFallback: !!raw.usedFallback,
+    source: raw.source === 'override' || raw.source === 'brief' ? raw.source : 'fallback',
+    platform,
+    collectedAt: Number(raw.collectedAt) || 0,
+    officialHotSearch: false,
+    sourceKind: 'keyword_search',
+    sortNote: String(raw.sortNote || ''),
+    hits: rankIndustrySampleHits(raw.hits),
+    taskId: raw.taskId ? String(raw.taskId) : undefined,
   }
 }
 
+export function loadIndustryHotboard(
+  spaceId: string,
+  platform: IndustryHotboardPlatform = 'xhs',
+): IndustryHotboardSnapshot | null {
+  const candidates = [industryHotboardPath(spaceId, platform)]
+  // Before per-platform caches existed, every platform overwrote this one file.
+  // Read it only when its recorded platform matches the requested one.
+  const legacy = legacyIndustryHotboardPath(spaceId)
+  if (existsSync(legacy)) candidates.push(legacy)
+  for (const path of candidates) {
+    if (!existsSync(path)) continue
+    try {
+      const raw = JSON.parse(readFileSync(path, 'utf8'))
+      const board = normalizeLoadedBoard(raw, spaceId)
+      if (board && board.platform === platform) return board
+    } catch { /* try the next candidate */ }
+  }
+  return null
+}
+
 export function saveIndustryHotboard(spaceId: string, board: IndustryHotboardSnapshot): void {
-  const path = industryHotboardPath(spaceId)
+  const platform = isIndustryHotboardPlatform(board.platform) ? board.platform : 'xhs'
+  const path = industryHotboardPath(spaceId, platform)
   mkdirSync(dirname(path), { recursive: true })
-  writeFileSync(path, JSON.stringify(board, null, 2), 'utf8')
+  writeFileSync(path, JSON.stringify({ ...board, platform }, null, 2), 'utf8')
 }
 
 export function industryHotboardCapability() {
@@ -300,9 +496,9 @@ export function industryHotboardCapability() {
   }
 }
 
-function sortNoteFor(platform: McPlatform): string {
-  if (platform === 'xhs') return '小红书搜索默认按最热排（popularity_descending）'
-  return '关键词搜索样本，按赞评排序'
+function sortNoteFor(platform: IndustryHotboardPlatform): string {
+  if (platform === 'xhs') return '小红书搜索默认按最热排序，榜单再按赞评藏转综合互动排序'
+  return '抖音搜索按关键词匹配，榜单按赞评藏转综合互动排序'
 }
 
 export function checkStandaloneCrawlerAuth(
@@ -348,7 +544,7 @@ export async function runIndustryHotboard(input: {
   spaceName?: string
   brief?: Partial<ClientBrief> | null
   keywords?: string
-  platform?: McPlatform
+  platform?: IndustryHotboardPlatform
   maxNotes?: number
   browserMode?: MediaCrawlerBrowserMode
   cdpPort?: number
@@ -365,7 +561,7 @@ export async function runIndustryHotboard(input: {
 }> {
   const spaceId = String(input.spaceId || '').trim()
   if (!isSpaceId(spaceId)) throw new Error('非法空间')
-  const platform = (input.platform || 'xhs') as McPlatform
+  const platform: IndustryHotboardPlatform = input.platform === 'dy' ? 'dy' : 'xhs'
   const preview = resolveIndustryHotboardQuery({
     spaceName: input.spaceName,
     brief: input.brief,
@@ -385,7 +581,7 @@ export async function runIndustryHotboard(input: {
   })
   const capability = industryHotboardCapability()
   if (!result.success) {
-    return { success: false, preview, board: loadIndustryHotboard(spaceId), task: result.task, capability }
+    return { success: false, preview, board: loadIndustryHotboard(spaceId, platform), task: result.task, capability }
   }
   const hits = rankIndustrySampleHits(result.task.searchHits)
   const board: IndustryHotboardSnapshot = {

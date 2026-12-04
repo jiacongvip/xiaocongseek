@@ -14,7 +14,7 @@ window.__ModuleLoader__.load({
       // ── 本次新增（xcy_ext.py 旁挂扩展，官方代码未改）──
       ['本项目新增', '/xcy/add_styled_text', '参数化花字：一句文字 + 样式名 → 画图并写进草稿，可带入场动画', true],
       ['本项目新增', '/xcy/add_local_audio', '本地音效直加：自动转 mp3、可淡入淡出 → 写进音频轨', true],
-      ['本项目新增', '/xcy/build', '配方出片：传一份配方 JSON → 直接出剪映草稿', true],
+      ['本项目新增', '/xcy/build', '模板出片：选模板，按模板字幕/大字规则直接出片', true],
       ['本项目新增', '/xcy/build_file', '按配方文件路径出片，支持 videos 批量', true],
       ['本项目新增', '/xcy/person_alpha', '抠出人像，输出带透明通道的 mov', true],
       ['本项目新增', '/xcy/render', '配方直接渲染成 mp4（异步，返回 task_id）', true],
@@ -95,7 +95,7 @@ window.__ModuleLoader__.load({
     const zh = {
       nav: '剪辑台',
       title: '剪辑台',
-      subtitle: '剪辑工程 · 配方出片 · 本地引擎控制台',
+      subtitle: '剪辑工程 · 模板出片 · 本地引擎控制台',
       loading: '加载中…',
       error: '宿主未响应',
       online: '宿主已连接',
@@ -170,8 +170,8 @@ window.__ModuleLoader__.load({
       tabClips: '加片段',
       tabExport: '导出',
       tabSettings: '设置与环境',
-      tabRender: '配方出片',
-      renderTitle: '配方出片',
+      tabRender: '模板出片',
+      renderTitle: '选模板做视频',
       renderHint: '选一份剪辑配方直接渲染成 mp4，无需打开剪映；也可在「剪辑」时间线里可视化微调。',
       renderStart: '开始渲染',
       renderCancel: '取消',
@@ -276,8 +276,8 @@ window.__ModuleLoader__.load({
       tabClips: 'Clips',
       tabExport: 'Export',
       tabSettings: 'Settings & Setup',
-      tabRender: 'Recipe Render',
-      renderTitle: 'Recipe render',
+      tabRender: 'Templates',
+      renderTitle: 'Pick a template',
       renderHint: 'Render a recipe straight to mp4 — no CapCut involved.',
       renderStart: 'Render',
       renderCancel: 'Cancel',
@@ -2091,6 +2091,12 @@ window.__ModuleLoader__.load({
       }, [])
       const [recipes, setRecipes] = useState([])
       const [recipePath, setRecipePath] = useState('')
+      const [recipeQuery, setRecipeQuery] = useState('')
+      const [activeTemplate, setActiveTemplate] = useState(null)
+      const [templateNotice, setTemplateNotice] = useState('')
+      const [showAllTemplates, setShowAllTemplates] = useState(false)
+      const [renderOptionsOpen, setRenderOptionsOpen] = useState(false)
+      const [renderAdvanced, setRenderAdvanced] = useState(false)
       const [preset, setPreset] = useState('final')
       const [job, setJob] = useState(null)
       const [batch, setBatch] = useState(null)
@@ -2420,16 +2426,34 @@ window.__ModuleLoader__.load({
         return () => { alive = false }
       }, [])
 
-      // 拉配方列表（进页面一次就够）
+      // 拉模板列表 + 用户上次选中的模板（进页面一次就够）
       useEffect(() => {
         let alive = true
         ;(async () => {
           try {
+            const activeRes = await api('/digital-human-studio/active-template')
+            const active = (activeRes && activeRes.data && activeRes.data.template) || null
+            if (alive && active) setActiveTemplate(active)
             const { data } = await api('/digital-human-studio/recipes')
             if (!alive) return
             const items = (data && data.items) || []
-            setRecipes(items)
-            if (items.length) setRecipePath((cur) => cur || items[0].path)
+            const curatedRank = (r) => (r.curated ? 0 : 1)
+            const ordered = [...items].sort((a, b) => {
+              const sampleRank = (a.sample || /示例/.test(a.name || '') ? 1 : 0) - (b.sample || /示例/.test(b.name || '') ? 1 : 0)
+              if (sampleRank !== 0) return sampleRank
+              const c = curatedRank(a) - curatedRank(b)
+              if (c !== 0) return c
+              return String(b.updated || '').localeCompare(String(a.updated || ''))
+            })
+            setRecipes(ordered)
+            if (ordered.length) {
+              const preferred = (active && ordered.find((r) => r.path === active.path))
+                || ordered.find((r) => r.curated && !r.sample && !/示例/.test(r.name || ''))
+                || ordered.find((r) => !r.sample && !/示例/.test(r.name || ''))
+                || ordered[0]
+              setRecipePath((cur) => cur || preferred.path)
+              // 首次进页面只做默认选中，不自动写 active：避免服务重启/接口失败时把 AI 的记忆覆盖掉
+            }
           } catch (e) { /* 引擎没起也不影响其它 tab */ }
         })()
         return () => { alive = false }
@@ -2876,211 +2900,694 @@ window.__ModuleLoader__.load({
 
       const progress = job ? Number(job.progress || 0) : 0
       const running = !!(job && (job.status === 'queued' || job.status === 'running'))
-      const panelRender = h('div', { style: { display: 'grid', gap: 10 } },
-        h('div', { style: cardBase },
-          h('div', { style: { display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' } },
-            h('strong', { style: { fontSize: 13 } }, t('renderTitle')),
-            h('div', { style: { flex: 1 } }),
-            h(Btn, { onClick: () => setTab('editor') }, '打开时间线微调'),
+      const fmtSec = (sec) => {
+        const total = Math.max(0, Number(sec) || 0)
+        const m = Math.floor(total / 60)
+        const s = Math.round(total % 60)
+        return m ? `${m}分${String(s).padStart(2, '0')}秒` : `${s}秒`
+      }
+      const fmtDay = (iso) => {
+        if (!iso) return ''
+        const d = new Date(iso)
+        return Number.isNaN(d.getTime()) ? '' : `${d.getMonth() + 1}/${d.getDate()}`
+      }
+      const isSampleRecipe = (r) => Boolean(r && (r.sample || /示例/.test(String(r.name || '')) || /\/demo\.json$/i.test(String(r.path || ''))))
+      const recipeIdOf = (path) => String(path || '').split('/').pop().replace(/\.json$/i, '')
+      const recipeRatioLabel = (r) => {
+        const w = Number(r && r.width) || 0
+        const h = Number(r && r.height) || 0
+        if (!w || !h) return ''
+        const a = w / h
+        if (Math.abs(a - 9 / 16) < 0.02) return '9:16 竖屏'
+        if (Math.abs(a - 16 / 9) < 0.02) return '16:9 横屏'
+        if (Math.abs(a - 3 / 4) < 0.02) return '3:4 竖版'
+        return `${w}×${h}`
+      }
+      const recipeTags = (r) => [
+        recipeRatioLabel(r),
+        r && r.duration ? fmtSec(r.duration) : '',
+        r && r.textCount ? `${r.textCount} 条大字` : '',
+        r && r.hasBgm ? '带音乐' : '',
+      ].filter(Boolean).slice(0, 4)
+      const recipeMeta = (r) => recipeTags(r)
+      const recipeKind = (r) => String((r && (r.kindLabel || (r.hasMatte ? '人像口播 · 字在人后' : ''))) || '视频模板')
+      const recipeSubtitle = (r) => String((r && r.subtitleLabel) || '未标注')
+      const recipeTitle = (r) => String((r && r.titleLabel) || '未标注')
+      const recipeDescription = (r) => String((r && (r.metaUsage || (r.styleNotes || []).join('；'))) || '选中后，AI 会记住这个模板的字幕、大字和节奏。')
+      const selectTemplate = (r) => {
+        if (!r || !r.path) return
+        setRecipePath(r.path)
+        setTemplateNotice('')
+        void rememberTemplate(r, '')
+      }
+      const rememberTemplate = async (r, nextSubStyle) => {
+        if (!r || !r.path) return null
+        try {
+          const override = String(nextSubStyle || '')
+          const label = override
+            ? ((SUB_STYLE_CARDS.find((it) => it.id === override) || {}).label || override)
+            : ''
+          const { data } = await api('/digital-human-studio/active-template', {
+            method: 'POST',
+            body: JSON.stringify({
+              id: recipeIdOf(r.path),
+              name: r.name,
+              path: r.path,
+              subtitleStyle: override,
+              subtitleLabel: label,
+            }),
+          })
+          if (data && data.template) {
+            setActiveTemplate(data.template)
+            setTemplateNotice('AI 已记住这个模板')
+            return data.template
+          }
+          setTemplateNotice((data && data.error) ? String(data.error) : '没记住，再点一次')
+        } catch (e) {
+          setTemplateNotice('没记住，再点一次')
+        }
+        return null
+      }
+      const useTemplate = async () => {
+        if (!selectedRecipe) return
+        await rememberTemplate(selectedRecipe, subStyle)
+        const lines = [
+          `用我刚选中的模板「${selectedRecipe.name}」做一条视频。`,
+          `字幕按模板：${recipeSubtitle(selectedRecipe)}；大字：${recipeTitle(selectedRecipe)}；画幅 ${recipeRatioLabel(selectedRecipe) || '按模板'}。`,
+          '不要重新问用哪个模板，直接按这个模板的版式和节奏做。',
+        ]
+        const prompt = lines.join('\n')
+        try {
+          if (navigator.clipboard && navigator.clipboard.writeText) {
+            await navigator.clipboard.writeText(prompt)
+            setTemplateNotice('AI 已记住。已复制一句话，去对话里粘贴发送就能开始。')
+          } else {
+            setTemplateNotice('AI 已记住。去对话里说「用我刚选的模板做一条视频」即可。')
+          }
+        } catch (e) {
+          setTemplateNotice('AI 已记住。去对话里说「用我刚选的模板做一条视频」即可。')
+        }
+      }
+      const recipeList = (recipes || []).filter((r) => {
+        const q = recipeQuery.trim().toLowerCase()
+        const inSearch = !q
+          || String(r.name || '').toLowerCase().includes(q)
+          || String(r.kindLabel || '').toLowerCase().includes(q)
+          || String(r.subtitleLabel || '').toLowerCase().includes(q)
+        if (!inSearch) return false
+        if (showAllTemplates || q) return true
+        return Boolean((r.curated || r.path === recipePath) && !r.batch)
+      })
+      const selectedRecipe = (recipes || []).find((r) => r.path === recipePath) || null
+      const curatedCount = (recipes || []).filter((r) => r.curated && !r.batch).length
+      const templateRemembered = Boolean(activeTemplate && selectedRecipe && activeTemplate.path === selectedRecipe.path)
+      // 「在时间线打开」要带上当前模板 id：工程接口按 id 找 recipes/<id>.json
+      const openRecipeInEditor = () => {
+        const id = recipeIdOf(recipePath)
+        if (id) {
+          setEdProjectId(id)
+          edLoadProject(id)
+        }
+        setTab('editor')
+      }
+      const sectionTitleStyle = { fontSize: 12, color: C.text2, fontWeight: 600 }
+      const segBtn = {
+        border: 'none', background: 'transparent', color: C.text2,
+        padding: '6px 10px', fontSize: 12, cursor: 'pointer',
+      }
+      const segOn = { background: C.accentSoft, color: C.accent }
+      const linkBtn = {
+        border: 'none', background: 'transparent', color: C.text3,
+        padding: 0, fontSize: 11, cursor: 'pointer',
+      }
+      const legacyRenderPanel = h('div', { style: { display: 'grid', gap: 10, width: '100%', minWidth: 0 } },
+        h('div', { style: { display: 'flex', alignItems: 'flex-start', gap: 8, flexWrap: 'wrap' } },
+          h('div', { style: { display: 'grid', gap: 2, flex: 1, minWidth: 240 } },
+            h('strong', { style: { fontSize: 14 } }, '演示素材出片设置'),
+            h('div', { style: hintStyle }, '只有模板的演示素材还在时才可用；日常做新片请用上面的「用这个模板做视频」。')
           ),
-          h('div', { style: hintStyle }, t('renderHint')),
-          recipes.length === 0
-            ? h('div', { style: { fontSize: 12, color: C.text3 } }, t('renderNoRecipes'))
-            : h(Field, { label: '选择剪辑配方' },
-              h('select', {
-                value: recipePath,
-                onChange: (e) => setRecipePath(e.target.value),
-                style: consoleInputStyle({ fontFamily: mono, fontSize: 12 }),
-              }, recipes.map((r) => h('option', { key: r.path, value: r.path }, r.name)))),
-          h('div', { style: { display: 'grid', gap: 6 } },
-            h('div', { style: { fontSize: 12, color: C.text2 } },
-              '字幕样式（只改这次渲染，不动配方文件）'),
-            h('div', { style: { display: 'flex', gap: 8, flexWrap: 'wrap' } },
-              [{ id: '', label: '跟随配方', note: '不覆盖，按配方里写的来', thumb: '' }]
-                .concat(SUB_STYLE_CARDS)
-                .map((it) => {
-                  const active = subStyle === it.id
+          h(Btn, { onClick: openRecipeInEditor }, '打开时间线微调')
+        ),
+        h('div', {
+          style: {
+            display: 'grid',
+            gridTemplateColumns: '280px minmax(0, 1fr)',
+            gap: 12,
+            alignItems: 'start',
+            width: '100%',
+            minWidth: 0,
+          },
+        },
+          // ── 左：配方库 ──
+          h('div', { style: { ...cardBase, padding: 12, gap: 8, minWidth: 0 } },
+            h('div', { style: { display: 'flex', alignItems: 'baseline', gap: 8 } },
+              h('strong', { style: { fontSize: 13 } }, '配方库'),
+              h('span', { style: { fontSize: 11, color: C.text3 } }, recipeQuery.trim() ? `${recipeList.length} / ${recipes.length} 条` : `${recipes.length} 条`)
+            ),
+            h('input', {
+              value: recipeQuery,
+              onChange: (e) => setRecipeQuery(e.target.value),
+              placeholder: '搜配方名…',
+              style: consoleInputStyle({ fontSize: 12 }),
+            }),
+            h('div', {
+              style: {
+                display: 'grid', gap: 6, maxHeight: 560,
+                overflowY: 'auto', paddingRight: 2,
+              },
+            },
+              recipeList.length > 0
+                ? recipeList.map((r) => {
+                  const active = r.path === recipePath
+                  const sample = isSampleRecipe(r)
                   return h('div', {
-                    key: it.id || 'follow',
-                    title: it.note,
-                    onClick: () => setSubStyle(it.id),
+                    key: r.path,
+                    onClick: () => setRecipePath(r.path),
                     style: {
-                      width: 88, cursor: 'pointer', borderRadius: 8, overflow: 'hidden',
+                      cursor: 'pointer',
                       border: `1px solid ${active ? C.accent : C.border}`,
                       background: active ? C.accentSoft : C.bg2,
+                      borderRadius: 10,
+                      padding: '9px 10px',
+                      display: 'grid',
+                      gap: 5,
                     },
                   },
-                    it.thumb
-                      ? h('img', {
-                        src: it.thumb, alt: it.label,
-                        style: { width: '100%', height: 112, objectFit: 'cover', display: 'block' },
-                      })
-                      : h('div', {
+                    h('div', { style: { display: 'flex', gap: 6, alignItems: 'center' } },
+                      h('b', {
                         style: {
-                          height: 112, display: 'grid', placeItems: 'center',
-                          color: C.text3, fontSize: 11, textAlign: 'center', padding: 6,
+                          fontSize: 12, lineHeight: 1.4, flex: 1, minWidth: 0,
+                          overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap',
                         },
-                      }, '按配方'),
-                    h('div', {
-                      style: {
-                        padding: '4px 4px 5px', fontSize: 11, lineHeight: 1.3, textAlign: 'center',
-                        color: active ? C.accent : C.text2,
-                      },
-                    }, it.label))
-                }),
-            ),
+                      }, r.name || '未命名配方'),
+                      sample ? h('span', {
+                        style: {
+                          fontSize: 10, color: C.warn, border: `1px solid ${C.warn}`,
+                          borderRadius: 999, padding: '1px 5px', flex: '0 0 auto',
+                        },
+                      }, '示例') : null
+                    ),
+                    h('div', { style: { display: 'flex', flexWrap: 'wrap', gap: 4 } },
+                      recipeMeta(r).map((m, idx) => h('span', {
+                        key: idx,
+                        style: {
+                          fontSize: 10, color: active ? C.accent : C.text3,
+                          background: active ? C.accentSoft : C.bg1,
+                          borderRadius: 4, padding: '1px 5px',
+                        },
+                      }, m))
+                    )
+                  )
+                })
+                : h('div', { style: { ...hintStyle, padding: '10px 2px' } },
+                  recipeQuery.trim() ? '没有匹配的配方' : t('renderNoRecipes'))
+            )
           ),
-          // ── 包装设置（可选）：勾了才写进这次的配方，recipe 文件不动 ──
-          h('div', {
-            style: {
-              borderTop: `1px solid ${C.border}`, paddingTop: 10,
-              display: 'grid', gap: 8,
-            },
-          },
-            h('div', {
-              style: { display: 'flex', gap: 8, alignItems: 'center', cursor: 'pointer' },
-              onClick: () => setPackOpen((v) => !v),
-            },
-              h('strong', { style: { fontSize: 12 } }, '包装设置'),
-              h('span', { style: { fontSize: 11, color: packCount ? C.accent : C.text3 } },
-                packCount ? `已开 ${packCount} 项` : '未开'),
-              h('span', { style: { fontSize: 11, color: C.text3 } }, packOpen ? '· 收起' : '· 展开'),
-            ),
-            h('div', { style: hintStyle },
-              '勾选项只作用于这次渲染（花字避让 / 标色 / 调色虚化 / 片头片尾 / 图形 / 切镜 / BGM），不会写回配方文件。'),
-            packOpen && h('div', { style: { display: 'grid', gap: 10 } },
-              h('div', {
-                style: {
-                  display: 'grid', gridTemplateColumns: 'repeat(auto-fit,minmax(160px,1fr))', gap: 2,
-                },
-              },
-                toggleRow('花字避让（字不压人）', pack.avoidPerson, (v) => setPackField('avoidPerson', v)),
-                toggleRow('按停顿切镜', pack.cutOnPause, (v) => setPackField('cutOnPause', v)),
-                toggleRow('BGM 自动选曲', pack.bgmAuto, (v) => setPackField('bgmAuto', v)),
-                toggleRow('关键词标色', pack.highlightOn, (v) => setPackField('highlightOn', v)),
-              ),
-              pack.highlightOn && h('div', { style: { display: 'flex', gap: 8, alignItems: 'center' } },
-                h('span', { style: packLabelStyle }, '标色颜色'),
-                h('input', {
-                  type: 'color', value: pack.highlightColor,
-                  onChange: (e) => setPackField('highlightColor', e.target.value),
-                  style: { width: 38, height: 24, border: 'none', background: 'transparent', padding: 0, cursor: 'pointer' },
-                }),
-                h('span', { style: { fontSize: 11, color: C.text3 } }, pack.highlightColor),
-              ),
-              h('div', { style: { display: 'flex', gap: 8, flexWrap: 'wrap' } },
-                h('div', { style: { display: 'grid', gap: 4, flex: '1 1 150px', minWidth: 130 } },
-                  h('span', { style: packLabelStyle }, '调色'),
-                  h('select', {
-                    value: pack.lut,
-                    onChange: (e) => setPackField('lut', e.target.value),
-                    style: consoleInputStyle({ fontSize: 12 }),
-                  },
-                    h('option', { value: '' }, '不动'),
-                    (packOpts.luts || []).map((l) => h('option', { key: l.id, value: l.id }, l.label || l.id)),
+
+          // ── 右：当前配方 + 本次出片 ──
+          h('div', { style: { display: 'grid', gap: 10, minWidth: 0 } },
+            selectedRecipe
+              ? h('div', { style: { ...cardBase, padding: 14, gap: 8, minWidth: 0 } },
+                h('div', { style: { display: 'flex', gap: 10, alignItems: 'flex-start' } },
+                  h('div', { style: { flex: 1, minWidth: 0 } },
+                    h('div', { style: { display: 'flex', gap: 6, alignItems: 'center', flexWrap: 'wrap' } },
+                      h('strong', { style: { fontSize: 15 } }, selectedRecipe.name || '未命名配方'),
+                      isSampleRecipe(selectedRecipe) ? h('span', {
+                        style: {
+                          fontSize: 10, color: C.warn, border: `1px solid ${C.warn}`,
+                          borderRadius: 999, padding: '1px 6px',
+                        },
+                      }, '示例配方') : null
+                    ),
+                    h('div', { style: { display: 'flex', flexWrap: 'wrap', gap: 5, marginTop: 7 } },
+                      recipeMeta(selectedRecipe).map((m, idx) => h('span', {
+                        key: idx,
+                        style: {
+                          fontSize: 11, color: C.text2, background: C.bg2,
+                          borderRadius: 5, padding: '2px 7px',
+                        },
+                      }, m))
+                    )
                   ),
+                  h('div', { style: { display: 'flex', gap: 6, flexWrap: 'wrap' } },
+                    h(Btn, { onClick: openRecipeInEditor }, '在时间线打开')
+                  )
                 ),
-                h('div', { style: { display: 'grid', gap: 4, flex: '1 1 130px', minWidth: 120 } },
-                  h('span', { style: packLabelStyle }, '背景虚化'),
-                  h('select', {
-                    value: String(pack.bgBlur),
-                    onChange: (e) => setPackField('bgBlur', Number(e.target.value)),
-                    style: consoleInputStyle({ fontSize: 12 }),
-                  },
-                    [0, 8, 12, 20].map((n) => h('option', { key: n, value: String(n) }, n === 0 ? '关闭' : `强度 ${n}`)),
-                  ),
-                ),
-              ),
-              h('div', { style: { display: 'flex', gap: 8, flexWrap: 'wrap' } },
-                textField('片头文案', pack.introText, (v) => setPackField('introText', v), '例：一客一价'),
-                textField('片头副标题', pack.introSub, (v) => setPackField('introSub', v), '可空'),
-              ),
-              h('div', { style: { display: 'flex', gap: 8, flexWrap: 'wrap' } },
-                textField('片尾文案', pack.outroText, (v) => setPackField('outroText', v), '例：量大从优'),
-                textField('片尾副标题', pack.outroSub, (v) => setPackField('outroSub', v), '可空'),
+                isSampleRecipe(selectedRecipe)
+                  ? h('div', { style: { fontSize: 11, color: C.warn, lineHeight: 1.5 } },
+                    '这是演示配方，会渲染示例素材。要出你自己的内容，请在左侧选择自己的配方。')
+                  : null
+              )
+              : h('div', { style: { ...cardBase, padding: 14 } },
+                h('div', { style: hintStyle }, t('renderNoRecipes'))),
+
+            h('div', { style: { ...cardBase, padding: 14, gap: 10, minWidth: 0 } },
+              h('div', { style: { display: 'flex', alignItems: 'baseline', gap: 8, flexWrap: 'wrap' } },
+                h('strong', { style: { fontSize: 13 } }, '本次出片设置'),
+                h('span', { style: { fontSize: 11, color: C.text3 } }, '只影响这一次渲染，不写回配方')
               ),
               h('div', { style: { display: 'grid', gap: 6 } },
-                toggleRow('箭头 / 圈注', pack.graphicOn, (v) => setPackField('graphicOn', v)),
-                pack.graphicOn && h('div', { style: { display: 'flex', gap: 8, flexWrap: 'wrap', alignItems: 'end' } },
-                  h('div', { style: { display: 'grid', gap: 4, flex: '1 1 120px', minWidth: 110 } },
-                    h('span', { style: packLabelStyle }, '类型'),
-                    h('select', {
-                      value: pack.graphicType,
-                      onChange: (e) => setPackField('graphicType', e.target.value),
-                      style: consoleInputStyle({ fontSize: 12 }),
+                h('div', { style: sectionTitleStyle }, '字幕样式'),
+                h('div', { style: { display: 'flex', gap: 8, overflowX: 'auto', paddingBottom: 4, width: '100%', minWidth: 0 } },
+                  [{ id: '', label: '跟随配方', note: '不覆盖，按配方里写的来', thumb: '' }]
+                    .concat(SUB_STYLE_CARDS)
+                    .map((it) => {
+                      const active = subStyle === it.id
+                      return h('div', {
+                        key: it.id || 'follow',
+                        title: it.note,
+                        onClick: () => {
+                          setSubStyle(it.id)
+                          if (selectedRecipe) void rememberTemplate(selectedRecipe, it.id)
+                        },
+                        style: {
+                          flex: '0 0 84px', cursor: 'pointer', borderRadius: 8, overflow: 'hidden',
+                          border: `1px solid ${active ? C.accent : C.border}`,
+                          background: active ? C.accentSoft : C.bg2,
+                        },
+                      },
+                        it.thumb
+                          ? h('img', {
+                            src: it.thumb, alt: it.label,
+                            style: { width: '100%', height: 56, objectFit: 'cover', display: 'block' },
+                          })
+                          : h('div', {
+                            style: {
+                              height: 56, display: 'grid', placeItems: 'center',
+                              color: C.text3, fontSize: 10, textAlign: 'center', padding: 4,
+                            },
+                          }, '按配方'),
+                        h('div', {
+                          style: {
+                            padding: '4px 3px 5px', fontSize: 10.5, lineHeight: 1.3,
+                            textAlign: 'center', color: active ? C.accent : C.text2,
+                          },
+                        }, it.label))
+                    })
+                )
+              ),
+              // ── 包装设置（可选）：勾了才写进这次的配方，recipe 文件不动 ──
+              h('div', {
+                style: {
+                  borderTop: `1px solid ${C.border}`, paddingTop: 10,
+                  display: 'grid', gap: 8,
+                },
+              },
+                h('div', {
+                  style: { display: 'flex', gap: 8, alignItems: 'center', cursor: 'pointer' },
+                  onClick: () => setPackOpen((v) => !v),
+                },
+                  h('strong', { style: { fontSize: 12 } }, '包装设置'),
+                  h('span', { style: { fontSize: 11, color: packCount ? C.accent : C.text3 } },
+                    packCount ? `已开 ${packCount} 项` : '未开'),
+                  h('span', { style: { fontSize: 11, color: C.text3 } }, packOpen ? '· 收起' : '· 展开'),
+                ),
+                h('div', { style: hintStyle },
+                  '勾选项只作用于这次渲染（花字避让 / 标色 / 调色虚化 / 片头片尾 / 图形 / 切镜 / BGM），不会写回配方文件。'),
+                packOpen && h('div', { style: { display: 'grid', gap: 10 } },
+                  h('div', {
+                    style: {
+                      display: 'grid', gridTemplateColumns: 'repeat(auto-fit,minmax(160px,1fr))', gap: 2,
                     },
-                      (packOpts.graphics || []).map((g) => h('option', { key: g.id, value: g.id }, g.label || g.id)),
+                  },
+                    toggleRow('花字避让（字不压人）', pack.avoidPerson, (v) => setPackField('avoidPerson', v)),
+                    toggleRow('按停顿切镜', pack.cutOnPause, (v) => setPackField('cutOnPause', v)),
+                    toggleRow('BGM 自动选曲', pack.bgmAuto, (v) => setPackField('bgmAuto', v)),
+                    toggleRow('关键词标色', pack.highlightOn, (v) => setPackField('highlightOn', v)),
+                  ),
+                  pack.highlightOn && h('div', { style: { display: 'flex', gap: 8, alignItems: 'center' } },
+                    h('span', { style: packLabelStyle }, '标色颜色'),
+                    h('input', {
+                      type: 'color', value: pack.highlightColor,
+                      onChange: (e) => setPackField('highlightColor', e.target.value),
+                      style: { width: 38, height: 24, border: 'none', background: 'transparent', padding: 0, cursor: 'pointer' },
+                    }),
+                    h('span', { style: { fontSize: 11, color: C.text3 } }, pack.highlightColor),
+                  ),
+                  h('div', { style: { display: 'flex', gap: 8, flexWrap: 'wrap' } },
+                    h('div', { style: { display: 'grid', gap: 4, flex: '1 1 150px', minWidth: 130 } },
+                      h('span', { style: packLabelStyle }, '调色'),
+                      h('select', {
+                        value: pack.lut,
+                        onChange: (e) => setPackField('lut', e.target.value),
+                        style: consoleInputStyle({ fontSize: 12 }),
+                      },
+                        h('option', { value: '' }, '不动'),
+                        (packOpts.luts || []).map((l) => h('option', { key: l.id, value: l.id }, l.label || l.id)),
+                      ),
+                    ),
+                    h('div', { style: { display: 'grid', gap: 4, flex: '1 1 130px', minWidth: 120 } },
+                      h('span', { style: packLabelStyle }, '背景虚化'),
+                      h('select', {
+                        value: String(pack.bgBlur),
+                        onChange: (e) => setPackField('bgBlur', Number(e.target.value)),
+                        style: consoleInputStyle({ fontSize: 12 }),
+                      },
+                        [0, 8, 12, 20].map((n) => h('option', { key: n, value: String(n) }, n === 0 ? '关闭' : `强度 ${n}`)),
+                      ),
                     ),
                   ),
-                  numField('出现(秒)', pack.graphicAt, (v) => setPackField('graphicAt', v)),
-                  numField('X 0-1', pack.graphicX, (v) => setPackField('graphicX', v)),
-                  numField('Y 0-1', pack.graphicY, (v) => setPackField('graphicY', v)),
-                  numField('大小', pack.graphicSize, (v) => setPackField('graphicSize', v)),
+                  h('div', { style: { display: 'flex', gap: 8, flexWrap: 'wrap' } },
+                    textField('片头文案', pack.introText, (v) => setPackField('introText', v), '例：一客一价'),
+                    textField('片头副标题', pack.introSub, (v) => setPackField('introSub', v), '可空'),
+                  ),
+                  h('div', { style: { display: 'flex', gap: 8, flexWrap: 'wrap' } },
+                    textField('片尾文案', pack.outroText, (v) => setPackField('outroText', v), '例：量大从优'),
+                    textField('片尾副标题', pack.outroSub, (v) => setPackField('outroSub', v), '可空'),
+                  ),
+                  h('div', { style: { display: 'grid', gap: 6 } },
+                    toggleRow('箭头 / 圈注', pack.graphicOn, (v) => setPackField('graphicOn', v)),
+                    pack.graphicOn && h('div', { style: { display: 'flex', gap: 8, flexWrap: 'wrap', alignItems: 'end' } },
+                      h('div', { style: { display: 'grid', gap: 4, flex: '1 1 120px', minWidth: 110 } },
+                        h('span', { style: packLabelStyle }, '类型'),
+                        h('select', {
+                          value: pack.graphicType,
+                          onChange: (e) => setPackField('graphicType', e.target.value),
+                          style: consoleInputStyle({ fontSize: 12 }),
+                        },
+                          (packOpts.graphics || []).map((g) => h('option', { key: g.id, value: g.id }, g.label || g.id)),
+                        ),
+                      ),
+                      numField('出现(秒)', pack.graphicAt, (v) => setPackField('graphicAt', v)),
+                      numField('X 0-1', pack.graphicX, (v) => setPackField('graphicX', v)),
+                      numField('Y 0-1', pack.graphicY, (v) => setPackField('graphicY', v)),
+                      numField('大小', pack.graphicSize, (v) => setPackField('graphicSize', v)),
+                    ),
+                  ),
                 ),
-              ),
+              )
             ),
-          ),
-          h('div', { style: { display: 'flex', gap: 8, flexWrap: 'wrap', alignItems: 'center' } },
-            h(Btn, {
-              primary: true,
-              onClick: startRender,
-              disabled: running || !recipePath,
-            }, running ? t('busy') : t('renderStart')),
-            h(Btn, {
-              onClick: () => setPreset('final'),
-              style: preset === 'final' ? { borderColor: C.accent, color: C.accent } : undefined,
-            }, t('renderPresetFinal')),
-            h(Btn, {
-              onClick: () => setPreset('preview'),
-              style: preset === 'preview' ? { borderColor: C.accent, color: C.accent } : undefined,
-            }, t('renderPresetPreview')),
-            running && h(Btn, { onClick: cancelRender }, t('renderCancel')),
-            h(Btn, { onClick: startBatch, disabled: !recipePath || !!(batch && batch.status === 'running') }, t('renderBatch')),
-            h('span', { style: { fontSize: 11, color: C.text3 } }, '并发'),
-            [1, 2, 3].map((n) => h(Btn, {
-              key: n,
-              onClick: () => setConcurrency(n),
-              style: concurrency === n ? { borderColor: C.accent, color: C.accent } : undefined,
-            }, String(n))),
-          ),
-          job && h('div', { style: { display: 'grid', gap: 6 } },
-            h('div', {
-              style: { height: 6, borderRadius: 4, background: C.bg2, overflow: 'hidden' },
-            }, h('div', {
-              style: {
-                width: `${Math.max(2, Math.min(100, progress))}%`, height: '100%',
-                background: job.status === 'error' ? C.err : C.accent,
-                transition: 'width .3s ease',
+
+            h('div', { style: { ...cardBase, padding: 14, gap: 10, minWidth: 0, overflow: 'hidden', gridTemplateColumns: 'minmax(0,1fr)' } },
+              h('div', { style: { display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap', width: '100%', minWidth: 0 } },
+                h('div', {
+                  style: {
+                    display: 'inline-flex', border: `1px solid ${C.border}`,
+                    borderRadius: 8, overflow: 'hidden',
+                  },
+                },
+                  h('button', {
+                    type: 'button', onClick: () => setPreset('preview'),
+                    style: { ...segBtn, ...(preset === 'preview' ? segOn : {}) },
+                  }, '预览（快）'),
+                  h('button', {
+                    type: 'button', onClick: () => setPreset('final'),
+                    style: { ...segBtn, ...(preset === 'final' ? segOn : {}) },
+                  }, '正式')
+                ),
+                h('div', { style: { flex: 1 } }),
+                h(Btn, {
+                  primary: true,
+                  onClick: startRender,
+                  disabled: running || !recipePath,
+                  style: { minWidth: 140 },
+                }, running ? t('busy') : (preset === 'preview' ? '开始预览' : '开始正式渲染')),
+                h(Btn, {
+                  onClick: startBatch,
+                  disabled: !recipePath || !!(batch && batch.status === 'running'),
+                  title: '配方里带 videos[] 时，一次渲染多条',
+                }, '批量出片')
+              ),
+              h('div', { style: { display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap' } },
+                h('span', { style: { fontSize: 11, color: C.text3 } },
+                  `输出：${preset === 'preview' ? '半分辨率预览' : '正式画质'}`),
+                h('span', { style: { fontSize: 11, color: C.text3 } }, '·'),
+                h('span', {
+                  title: recipePath || '',
+                  style: {
+                    fontSize: 11, color: C.text3, minWidth: 0,
+                    overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap',
+                  },
+                }, recipePath ? recipePath.split('/').pop() : '未选择配方'),
+                h('div', { style: { flex: 1 } }),
+                h('button', {
+                  type: 'button', onClick: () => setRenderAdvanced((v) => !v),
+                  style: linkBtn,
+                }, renderAdvanced ? '收起高级设置' : '高级设置')
+              ),
+              renderAdvanced ? h('div', {
+                style: {
+                  display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap',
+                  borderTop: `1px solid ${C.border}`, paddingTop: 8,
+                },
               },
-            })),
-            h('div', { style: { fontSize: 12, color: C.text2 } },
-              `${job.status || ''} · ${progress.toFixed(0)}%${job.stage ? ` · ${job.stage}` : ''}`),
-            job.message && h('div', { style: { fontSize: 12, color: C.text2 } }, job.message),
-            job.applied && job.applied.length > 0 && h('div', { style: { fontSize: 11, color: C.text3 } },
-              `本次包装：${job.applied.join(' / ')}`),
-            job.out && h('div', { style: { fontSize: 12, color: C.text3, wordBreak: 'break-all' } },
-              `${t('renderOut')}：${job.out}`),
-            job.qc && h('div', { style: { fontSize: 12, display: 'flex', gap: 6, flexWrap: 'wrap', alignItems: 'center' } },
-              h('span', { style: { color: qcTone(job.qc.status), fontWeight: 600 } },
-                `${t('renderQc')} · ${qcLabel(job.qc.status)}`),
-              (job.qc.checks || []).map((c) => h('span', {
-                key: c.name, style: { fontSize: 11, color: C.text3 },
-              }, `${c.name}:${c.detail}`))),
-          ),
-          batch && h('div', { style: { display: 'grid', gap: 6, marginTop: 4 } },
-            h('div', { style: { fontSize: 12, color: C.text2 } },
-              `${t('renderItems')} · ${batch.done || 0}/${batch.total || 0}${batch.failed ? ` · 失败 ${batch.failed}` : ''}`),
-            (batch.items || []).map((it) => h('div', {
-              key: it.index,
-              style: { display: 'flex', gap: 8, alignItems: 'center', fontSize: 12, flexWrap: 'wrap' },
+                h('span', { style: { fontSize: 11, color: C.text3 } }, '同时渲染'),
+                [1, 2, 3].map((n) => h(Btn, {
+                  key: n,
+                  onClick: () => setConcurrency(n),
+                  style: concurrency === n ? { borderColor: C.accent, color: C.accent } : undefined,
+                }, String(n))),
+                h('span', { style: { fontSize: 11, color: C.text3 } }, '批量出片时生效')
+              ) : null,
+              job && h('div', { style: { display: 'grid', gap: 6 } },
+                h('div', {
+                  style: { height: 6, borderRadius: 4, background: C.bg2, overflow: 'hidden' },
+                }, h('div', {
+                  style: {
+                    width: `${Math.max(2, Math.min(100, progress))}%`, height: '100%',
+                    background: job.status === 'error' ? C.err : C.accent,
+                    transition: 'width .3s ease',
+                  },
+                })),
+                h('div', { style: { fontSize: 12, color: C.text2 } },
+                  `${job.status || ''} · ${progress.toFixed(0)}%${job.stage ? ` · ${job.stage}` : ''}`),
+                job.message && h('div', { style: { fontSize: 12, color: C.text2 } }, job.message),
+                job.applied && job.applied.length > 0 && h('div', { style: { fontSize: 11, color: C.text3 } },
+                  `本次包装：${job.applied.join(' / ')}`),
+                job.out && h('div', { style: { fontSize: 12, color: C.text3, wordBreak: 'break-all' } },
+                  `${t('renderOut')}：${job.out}`),
+                job.qc && h('div', { style: { fontSize: 12, display: 'flex', gap: 6, flexWrap: 'wrap', alignItems: 'center' } },
+                  h('span', { style: { color: qcTone(job.qc.status), fontWeight: 600 } },
+                    `${t('renderQc')} · ${qcLabel(job.qc.status)}`),
+                  (job.qc.checks || []).map((c) => h('span', {
+                    key: c.name, style: { fontSize: 11, color: C.text3 },
+                  }, `${c.name}:${c.detail}`))),
+              ),
+              batch && h('div', { style: { display: 'grid', gap: 6, marginTop: 4 } },
+                h('div', { style: { fontSize: 12, color: C.text2 } },
+                  `${t('renderItems')} · ${batch.done || 0}/${batch.total || 0}${batch.failed ? ` · 失败 ${batch.failed}` : ''}`),
+                (batch.items || []).map((it) => h('div', {
+                  key: it.index,
+                  style: { display: 'flex', gap: 8, alignItems: 'center', fontSize: 12, flexWrap: 'wrap' },
+                },
+                  h('span', { style: { color: it.status === 'done' ? C.ok : it.status === 'error' ? C.err : C.text3 } },
+                    it.status === 'done' ? '✓' : it.status === 'error' ? '×' : '·'),
+                  h('span', { style: { minWidth: 0, flex: 1, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' } }, it.name),
+                  it.qc && h('span', { style: { color: qcTone(it.qc.status), fontSize: 11 } }, qcLabel(it.qc.status)),
+                  it.error && h('span', { style: { color: C.err, fontSize: 11 } }, it.error))),
+              )
+            )
+          )
+        )
+      )
+
+      const templateCard = selectedRecipe
+        ? h('div', { style: { ...cardBase, padding: 14, gap: 12, minWidth: 0 } },
+          h('div', { style: { display: 'flex', gap: 14, alignItems: 'flex-start', flexWrap: 'wrap' } },
+            h('div', {
+              style: {
+                width: 118, flex: '0 0 118px', borderRadius: 10, overflow: 'hidden',
+                background: 'linear-gradient(135deg,#1d2433,#0d1118)', position: 'relative',
+                aspectRatio: '9 / 16', maxHeight: 210,
+              },
             },
-              h('span', { style: { color: it.status === 'done' ? C.ok : it.status === 'error' ? C.err : C.text3 } },
-                it.status === 'done' ? '✓' : it.status === 'error' ? '×' : '·'),
-              h('span', { style: { minWidth: 0, flex: 1, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' } }, it.name),
-              it.qc && h('span', { style: { color: qcTone(it.qc.status), fontSize: 11 } }, qcLabel(it.qc.status)),
-              it.error && h('span', { style: { color: C.err, fontSize: 11 } }, it.error))),
+              selectedRecipe.cover
+                ? h('img', {
+                  src: selectedRecipe.cover, alt: selectedRecipe.name,
+                  style: { width: '100%', height: '100%', objectFit: 'cover', display: 'block' },
+                })
+                : h('div', {
+                  style: {
+                    position: 'absolute', inset: 0, display: 'grid', placeItems: 'center',
+                    color: '#8fa0b8', fontSize: 11, textAlign: 'center', padding: 8,
+                  },
+                }, recipeRatioLabel(selectedRecipe) || '模板封面')
+            ),
+            h('div', { style: { flex: 1, minWidth: 220, display: 'grid', gap: 7 } },
+              h('div', { style: { display: 'flex', gap: 7, alignItems: 'center', flexWrap: 'wrap' } },
+                h('strong', { style: { fontSize: 16 } }, selectedRecipe.name || '未命名模板'),
+                isSampleRecipe(selectedRecipe) ? h('span', {
+                  style: {
+                    fontSize: 9.5, color: C.warn, border: `1px solid ${C.warn}`,
+                    borderRadius: 999, padding: '1px 6px',
+                  },
+                }, '示例') : null,
+                templateRemembered ? h('span', {
+                  style: { fontSize: 10, color: C.ok, background: C.accentSoft, borderRadius: 999, padding: '2px 7px' },
+                }, 'AI 已记住') : null
+              ),
+              h('div', { style: { fontSize: 11.5, color: C.text2, lineHeight: 1.55 } },
+                recipeDescription(selectedRecipe)),
+              h('div', { style: { display: 'flex', gap: 5, flexWrap: 'wrap' } },
+                recipeTags(selectedRecipe).map((m, idx) => h('span', {
+                  key: idx,
+                  style: { fontSize: 10.5, color: C.text2, background: C.bg2, borderRadius: 5, padding: '2px 7px' },
+                }, m))
+              )
+            )
           ),
+          h('div', { style: { display: 'flex', gap: 8, flexWrap: 'wrap' } },
+            h(Btn, { primary: true, onClick: () => { void useTemplate() }, style: { flex: '1 1 180px' } }, '用这个模板做视频'),
+            h(Btn, { onClick: openRecipeInEditor }, '换素材 / 微调')
+          ),
+          h('div', { style: { fontSize: 10, color: C.text3, lineHeight: 1.5 } },
+            '点按钮会自动记住模板，并复制一句话；去「对话」粘贴发送就能开始。'),
+          h('div', { style: { borderTop: `1px solid ${C.border}`, paddingTop: 10, display: 'grid', gap: 6 } },
+            h('div', { style: { display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' } },
+              h('strong', { style: { fontSize: 12 } }, 'AI 会记住这些'),
+              h('span', { style: { fontSize: 10, color: C.text3 } }, '下次你说「按这个模板做」，直接生效')
+            ),
+            h('div', { style: { display: 'grid', gap: 4 } },
+              (selectedRecipe.styleNotes && selectedRecipe.styleNotes.length
+                ? selectedRecipe.styleNotes
+                : [`字幕：${recipeSubtitle(selectedRecipe)}`, `大字：${recipeTitle(selectedRecipe)}`]
+              ).map((n, idx) => h('div', {
+                key: idx,
+                style: { fontSize: 11.5, color: C.text2, lineHeight: 1.55, display: 'flex', gap: 6 },
+              },
+                h('span', { style: { color: C.accent } }, '·'),
+                h('span', null, n)
+              ))
+            )
+          ),
+          selectedRecipe.missingCount ? h('div', {
+            style: {
+              fontSize: 11, color: C.warn, lineHeight: 1.55,
+              background: C.bg2, borderRadius: 7, padding: '7px 9px',
+            },
+          }, '这个是样式模板，演示片已经清理，不影响按它的字幕、大字和版式做新片。要换素材，点「换素材 / 微调」把新视频拖进去。') : null
+        )
+        : h('div', { style: { ...cardBase, padding: 14 } }, h('div', { style: hintStyle }, '左边选一个模板'))
+
+      const panelRender = h('div', { style: { display: 'grid', gap: 12, width: '100%', minWidth: 0 } },
+        h('div', { style: { display: 'flex', alignItems: 'flex-start', gap: 10, flexWrap: 'wrap' } },
+          h('div', { style: { display: 'grid', gap: 3, flex: 1, minWidth: 260 } },
+            h('strong', { style: { fontSize: 16 } }, '选模板做视频'),
+            h('div', { style: hintStyle }, '选一个模板，AI 会记住它的字幕、大字和节奏。以后你说「按这个模板做」，它不用再问。')
+          ),
+          h('div', { style: { display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap' } },
+            h('span', {
+              style: {
+                fontSize: 11, color: templateRemembered ? C.ok : C.text3,
+                border: `1px solid ${templateRemembered ? C.ok : C.border}`,
+                borderRadius: 999, padding: '3px 8px',
+                background: templateRemembered ? C.accentSoft : C.bg1,
+              },
+            }, templateRemembered ? '✓ AI 已记住这个模板' : '选中后自动记住'),
+            h(Btn, { onClick: openRecipeInEditor }, '打开时间线')
+          )
         ),
+        templateNotice ? h('div', {
+          style: { fontSize: 11.5, color: C.accent, background: C.accentSoft, borderRadius: 8, padding: '7px 10px' },
+        }, templateNotice) : null,
+        h('div', {
+          style: {
+            display: 'grid', gridTemplateColumns: '278px minmax(0, 1fr)', gap: 12,
+            alignItems: 'start', width: '100%', minWidth: 0,
+          },
+        },
+          h('div', { style: { ...cardBase, padding: 12, gap: 9, minWidth: 0 } },
+            h('div', { style: { display: 'flex', alignItems: 'baseline', gap: 8 } },
+              h('strong', { style: { fontSize: 13 } }, '模板库'),
+              h('span', { style: { fontSize: 11, color: C.text3 } },
+                recipeQuery.trim()
+                  ? `${recipeList.length} 个结果`
+                  : `${curatedCount} 个精选 / 共 ${recipes.length} 个`)
+            ),
+            h('input', {
+              value: recipeQuery,
+              onChange: (e) => setRecipeQuery(e.target.value),
+              placeholder: '搜模板：口播 / 横屏 / 双语…',
+              style: consoleInputStyle({ fontSize: 12 }),
+            }),
+            h('div', { style: { display: 'flex', gap: 6, alignItems: 'center', flexWrap: 'wrap' } },
+              h('button', {
+                type: 'button', onClick: () => setShowAllTemplates(false),
+                style: { ...linkBtn, color: !showAllTemplates ? C.accent : C.text3, fontWeight: !showAllTemplates ? 600 : 400 },
+              }, '精选'),
+              h('span', { style: { fontSize: 10, color: C.text3 } }, '·'),
+              h('button', {
+                type: 'button', onClick: () => setShowAllTemplates(true),
+                style: { ...linkBtn, color: showAllTemplates ? C.accent : C.text3, fontWeight: showAllTemplates ? 600 : 400 },
+              }, '全部'),
+              h('div', { style: { flex: 1 } }),
+              h('span', { style: { fontSize: 10, color: C.text3 } }, '选的是字幕和版式，不是演示片')
+            ),
+            h('div', { style: { display: 'grid', gap: 8, maxHeight: 620, overflowY: 'auto', paddingRight: 2 } },
+              recipeList.length > 0
+                ? recipeList.map((r) => {
+                  const active = r.path === recipePath
+                  const known = Boolean(activeTemplate && activeTemplate.path === r.path)
+                  return h('div', {
+                    key: r.path,
+                    onClick: () => selectTemplate(r),
+                    style: {
+                      cursor: 'pointer',
+                      border: `1px solid ${active ? C.accent : C.border}`,
+                      background: active ? C.accentSoft : C.bg2,
+                      borderRadius: 10, padding: 8,
+                      display: 'grid', gridTemplateColumns: '54px minmax(0,1fr)', gap: 9,
+                      alignItems: 'center',
+                    },
+                  },
+                    h('div', {
+                      style: {
+                        width: 54, height: 72, borderRadius: 7, overflow: 'hidden',
+                        background: 'linear-gradient(135deg,#1d2433,#0d1118)',
+                        position: 'relative', display: 'grid', placeItems: 'center',
+                      },
+                    },
+                      r.cover ? h('img', {
+                        src: r.cover, alt: r.name, loading: 'lazy',
+                        style: { width: '100%', height: '100%', objectFit: 'cover', display: 'block' },
+                      }) : null,
+                      !r.cover ? h('span', {
+                        style: { fontSize: 10, color: '#8fa0b8', writingMode: 'vertical-rl', letterSpacing: 1 },
+                      }, recipeRatioLabel(r).includes('横') ? '横屏' : '竖屏') : null
+                    ),
+                    h('div', { style: { display: 'grid', gap: 4, minWidth: 0 } },
+                      h('div', { style: { display: 'flex', gap: 5, alignItems: 'center' } },
+                        h('b', {
+                          style: {
+                            fontSize: 12.5, lineHeight: 1.35, flex: 1, minWidth: 0,
+                            display: '-webkit-box', WebkitLineClamp: 2, WebkitBoxOrient: 'vertical',
+                            overflow: 'hidden',
+                          },
+                        }, r.name || '未命名模板'),
+                        known ? h('span', {
+                          style: {
+                            fontSize: 9, color: C.ok, border: `1px solid ${C.ok}`,
+                            borderRadius: 999, padding: '0 4px', flex: '0 0 auto',
+                          },
+                        }, '已记住') : null
+                      ),
+                      h('div', {
+                        style: { fontSize: 10.5, color: C.text2, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' },
+                      }, recipeKind(r)),
+                      h('div', { style: { display: 'flex', gap: 4, flexWrap: 'wrap' } },
+                        recipeTags(r).map((m, idx) => h('span', {
+                          key: idx,
+                          style: {
+                            fontSize: 9.5, color: active ? C.accent : C.text3,
+                            background: active ? C.accentSoft : C.bg1,
+                            borderRadius: 4, padding: '1px 5px',
+                          },
+                        }, m)),
+                        r.hasMeta ? h('span', {
+                          style: { fontSize: 9.5, color: C.ok, background: C.bg1, borderRadius: 4, padding: '1px 5px' },
+                        }, 'AI 已学会') : null
+                      )
+                    )
+                  )
+                })
+                : h('div', { style: { ...hintStyle, padding: '10px 2px' } },
+                  recipeQuery.trim() ? '没有匹配的模板' : t('renderNoRecipes'))
+            )
+          ),
+          h('div', { style: { display: 'grid', gap: 10, minWidth: 0 } },
+            templateCard
+          )
+        )
       )
 
       const tabs = [
@@ -10146,11 +10653,11 @@ window.__ModuleLoader__.load({
             { primary: true },
           ),
           quickActionCard(
-            '配方一键出片',
-            '选择已生成的剪辑配方，快速切换字幕风格与包装效果，单条或批量导出 mp4。',
-            '前往配方出片',
+            '选模板出片',
+            '先选一个模板，AI 会记住它的字幕、大字和节奏；以后你说「按这个模板做」，它不用再问。',
+            '前往模板出片',
             () => setTab('render'),
-            { badge: recipes.length ? `${recipes.length} 份配方` : undefined, tone: 'info' },
+            { badge: recipes.length ? `${recipes.length} 个模板` : undefined, tone: 'info' },
           ),
           quickActionCard(
             '渲染引擎与环境',
@@ -10228,7 +10735,7 @@ window.__ModuleLoader__.load({
                       if (proj.path) setRecipePath(proj.path)
                       setTab('render')
                     },
-                  }, '配方出片'),
+                  }, '用模板出片'),
                 ),
               )),
             ),

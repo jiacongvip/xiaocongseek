@@ -21,6 +21,7 @@ import { fileURLToPath } from 'node:url'
 import { randomUUID } from 'node:crypto'
 import { addStudioMaterial, isDownloadSidecarCover, isMaterialSlot, type MaterialSlot, type StudioMaterial } from './studio-materials.js'
 import { isSpaceId, spaceAssetRoot } from './spaces.js'
+import { mcBrowserReady } from './mediacrawler-provision.js'
 
 /** Legacy detectable default (this desktop only). The bundled vendor copy takes precedence. */
 export const DETECTABLE_MC_ROOT = '/Users/jiacong/Desktop/开发文件/MediaCrawler'
@@ -122,8 +123,8 @@ export type McCliPlan = {
   platform: McPlatform
   specifiedId: string
   timeoutMs: number
-  /** detail = link download; search = keyword search (NOT platform hot-board). */
-  mode?: 'detail' | 'search'
+  /** detail = link download; search = keyword search; creator = author homepage. */
+  mode?: 'detail' | 'search' | 'creator'
   keywords?: string
   browserMode?: MediaCrawlerBrowserMode
   cdpPort?: number
@@ -189,26 +190,33 @@ export type KeywordSearchSampleAnalysis = {
 
 function parseCount(v: unknown): number {
   if (v == null || v === '') return 0
-  const n = Number(String(v).replace(/,/g, '').trim())
-  return Number.isFinite(n) ? n : 0
+  const text = String(v).replace(/,/g, '').trim()
+  const matched = text.match(/^([0-9]+(?:\.[0-9]+)?)\s*(万|w|W|亿|千|k|K)?\+?$/)
+  if (!matched) return 0
+  const base = Number(matched[1])
+  if (!Number.isFinite(base)) return 0
+  const unit = matched[2]
+  const multiplier = unit === '万' || unit === 'w' || unit === 'W'
+    ? 10_000
+    : unit === '亿'
+      ? 100_000_000
+      : unit === '千' || unit === 'k' || unit === 'K'
+        ? 1_000
+        : 1
+  return base * multiplier
 }
 
 export function summarizeKeywordSearchSample(
   hits: KeywordSearchHit[] | undefined,
   opts?: { keywords?: string; collectedAt?: number },
 ): KeywordSearchSampleAnalysis | null {
-  const list = Array.isArray(hits) ? hits.slice(0, 10) : []
-  if (!list.length) return null
-  const totals = { liked: 0, comment: 0, share: 0, collected: 0 }
-  const scored = list.map((h) => {
+  const raw = Array.isArray(hits) ? hits : []
+  if (!raw.length) return null
+  const scoredAll = raw.map((h) => {
     const liked = parseCount(h.likedCount)
     const comment = parseCount(h.commentCount)
     const share = parseCount(h.shareCount)
     const collected = parseCount(h.collectedCount)
-    totals.liked += liked
-    totals.comment += comment
-    totals.share += share
-    totals.collected += collected
     return {
       title: h.title,
       url: h.url,
@@ -220,7 +228,15 @@ export function summarizeKeywordSearchSample(
       engagementScore: liked + comment + share + collected,
     }
   })
-  scored.sort((a, b) => b.engagementScore - a.engagementScore)
+  scoredAll.sort((a, b) => b.engagementScore - a.engagementScore)
+  const scored = scoredAll.slice(0, 10)
+  const totals = scored.reduce((acc, row) => {
+    acc.liked += parseCount(row.likedCount)
+    acc.comment += parseCount(row.commentCount)
+    acc.share += parseCount(row.shareCount)
+    acc.collected += parseCount(row.collectedCount)
+    return acc
+  }, { liked: 0, comment: 0, share: 0, collected: 0 })
   return {
     kind: 'keyword_search_sample_metrics',
     implementation: 'plugin_local_aggregate',
@@ -228,7 +244,7 @@ export function summarizeKeywordSearchSample(
     notHotBoard: true,
     notRealtimeTrend: true,
     keywords: opts?.keywords,
-    sampleSize: list.length,
+    sampleSize: scored.length,
     collectedAt: opts?.collectedAt,
     totals,
     topByEngagement: scored.slice(0, 5).map((row, i) => ({ rank: i + 1, ...row })),
@@ -271,7 +287,7 @@ export type McTask = {
   note?: string
   loginHint?: string
   mock?: boolean
-  mode?: 'detail' | 'search'
+  mode?: 'detail' | 'search' | 'creator'
   keywords?: string
   /** Keyword-search metadata rows (no media import). */
   searchHits?: KeywordSearchHit[]
@@ -302,7 +318,7 @@ const MAX_IMPORT_BYTES = 200 * 1024 * 1024
 const DEFAULT_TIMEOUT_MS = 300_000
 
 const LOGIN_HINT =
-  '使用原版 MediaCrawler 已保存的登录（.douyin_cookies.txt / browser_data）。和账号页发布登录不是同一套。只有这份登录缺失时才会扫码。'
+  '热榜/关键词搜索优先注入当前公司已授权账号的登录态（accountRef）。没有可用账号时才回退到 MediaCrawler 自己的 browser_data / .cookies；账号页的发布登录不会自动共用，但可以通过 accountRef 显式带入。'
 
 /** QR / interactive login wait — not cookie inject. `Begin login ... by cookie` is success path. */
 const LOGIN_LOG_RE =
@@ -436,7 +452,7 @@ export function classifyCliLogs(input: {
     return {
       code: 'needs_login',
       error: '抖音搜索需要登录。请用原版 MediaCrawler 已保存的登录后再刷新。',
-      nextStep: '不要开日常浏览器。账号页的发布登录不能共用。',
+      nextStep: '不要开日常浏览器。先确认这次调用带了 accountRef；没带就取当前公司已授权账号重试。带了仍失败，到「平台账号」重新授权该平台，不要先去爬虫窗口扫码。',
       detail,
       status: 'needs_login',
       loginPhase: 'needs_login',
@@ -460,7 +476,7 @@ export function classifyCliLogs(input: {
     return {
       code: 'needs_login',
       error: `登录未完成或失败${exitCode != null ? `（exit ${exitCode}）` : ''}。${LOGIN_HINT}`,
-      nextStep: '仅在 MediaCrawler 窗口明确要求登录时扫码；不要用发布侧已保存账号代替，二者未互通。',
+      nextStep: '先确认调用带了 accountRef；没带就用当前公司已授权账号重试。带上了仍提示登录，说明该账号登录态已过期，到「平台账号」重新授权后再试，不要改去爬虫窗口扫码。',
       detail,
       status: 'needs_login',
       loginPhase: 'needs_login',
@@ -613,7 +629,9 @@ export function resolveRuntimeConfig(partial?: Partial<MediaCrawlerRuntimeConfig
       if (!python) python = detected.python
       source = detectFirstCandidateRoot() === root ? 'bundled' : 'detected'
       if (!detected.python) {
-        pendingSetup.push(`采集代码已内置（${detected.root}），但还没建 Python 环境；插件启动时会尝试自动创建 vendor/venv。`)
+        if (!python) {
+          pendingSetup.push(`采集代码已内置（${detected.root}），但还没建 Python 环境；插件启动时会尝试自动创建 vendor/venv。`)
+        }
       }
     } else {
       pendingSetup.push('未找到采集代码（vendor/media-crawler 或本机候选）。')
@@ -764,12 +782,50 @@ export function normalizeSearchKeyword(raw: string): string {
   return k
 }
 
-/** Documented MediaCrawler --type search (keywords). This is NOT a platform hot-board. */
+/**
+ * MediaCrawler's KEYWORDS config is split on English commas, not spaces.
+ * UI chips are shown space-separated, so turn them into a real keyword list
+ * here; otherwise a multi-word query is sent as one literal phrase and the
+ * second/third chip silently has no effect.
+ */
+export function normalizeSearchKeywordList(raw: string): string {
+  return normalizeSearchKeyword(raw)
+    .split(/[\s,，、]+/)
+    .map((item) => item.trim())
+    .filter(Boolean)
+    .join(',')
+}
+
+/** Douyin/xhs creator homepage URLs only; creator mode never accepts arbitrary URLs. */
+export function normalizeCreatorProfileUrl(raw: string): string {
+  const value = String(raw || '').trim()
+  if (!value) return ''
+  let parsed: URL
+  try {
+    parsed = new URL(value)
+  } catch {
+    throw Object.assign(new Error('作者主页链接格式不正确，请粘贴完整 http(s) 地址'), { code: 'bad_creator_url' })
+  }
+  if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+    throw Object.assign(new Error('作者主页链接必须是 http(s) 地址'), { code: 'bad_creator_url' })
+  }
+  const host = parsed.hostname.toLowerCase()
+  const ok =
+    host === 'douyin.com' || host === 'www.douyin.com' || host === 'v.douyin.com' ||
+    host === 'xiaohongshu.com' || host === 'www.xiaohongshu.com' || host === 'xhs.cn' || host === 'www.xhs.cn'
+  if (!ok) {
+    throw Object.assign(new Error('只支持抖音或小红书作者主页链接'), { code: 'bad_creator_url' })
+  }
+  return parsed.toString()
+}
+
+/** Documented MediaCrawler --type search (keywords) or --type creator (author homepage). */
 export function buildMcSearchCliPlan(input: {
   root: string
   python: string
   platform: McPlatform
   keywords: string
+  creatorUrl?: string
   saveDataPath: string
   maxNotes?: number
   timeoutMs?: number
@@ -790,7 +846,9 @@ export function buildMcSearchCliPlan(input: {
   }
   const mainPy = join(root, 'main.py')
   if (!existsSync(mainPy)) throw Object.assign(new Error('main.py 缺失'), { code: 'mc_main_missing' })
-  const keywords = normalizeSearchKeyword(input.keywords)
+  const creatorUrl = normalizeCreatorProfileUrl(input.creatorUrl || '')
+  const creatorMode = !!creatorUrl
+  const keywords = creatorMode ? creatorUrl : normalizeSearchKeywordList(input.keywords)
   const maxNotes = Math.max(1, Math.min(10, Number(input.maxNotes || 10) || 10))
   const browserMode = normalizeBrowserMode(input.browserMode)
   const cdpPort = normalizeCdpPort(input.cdpPort, 9222)
@@ -798,7 +856,8 @@ export function buildMcSearchCliPlan(input: {
   if (!existsSync(runner)) {
     throw Object.assign(new Error('缺少插件 sidecar run_mc_main.py'), { code: 'runner_missing' })
   }
-  // Metadata-only search. Sidecar applies process-scoped CDP overrides (no MC base_config edit).
+  // Metadata-only crawl. Creator mode uses the author homepage; search mode uses keywords.
+  // Sidecar applies process-scoped CDP overrides (no MC base_config edit).
   const argv = [
     runner,
     '--platform',
@@ -806,8 +865,8 @@ export function buildMcSearchCliPlan(input: {
     '--lt',
     'qrcode',
     '--type',
-    'search',
-    '--keywords',
+    creatorMode ? 'creator' : 'search',
+    creatorMode ? '--creator_id' : '--keywords',
     keywords,
     '--get_media',
     'false',
@@ -834,9 +893,9 @@ export function buildMcSearchCliPlan(input: {
     argv,
     saveDataPath,
     platform: input.platform,
-    specifiedId: '',
+    specifiedId: creatorMode ? keywords : '',
     timeoutMs: input.timeoutMs ?? DEFAULT_TIMEOUT_MS,
-    mode: 'search',
+    mode: creatorMode ? 'creator' : 'search',
     keywords,
     browserMode,
     cdpPort,
@@ -845,10 +904,11 @@ export function buildMcSearchCliPlan(input: {
   }
 }
 
-export function collectKeywordSearchHits(saveDataPath: string, limit = 10): KeywordSearchHit[] {
+export function collectKeywordSearchHits(saveDataPath: string, limit = 10, platform?: McPlatform): KeywordSearchHit[] {
   const root = resolve(saveDataPath)
   if (!existsSync(root)) return []
   const hits: KeywordSearchHit[] = []
+  const seen = new Set<string>()
   const stack = [root]
   while (stack.length) {
     const dir = stack.pop()!
@@ -888,19 +948,30 @@ export function collectKeywordSearchHits(saveDataPath: string, limit = 10): Keyw
         // unwrap common shapes
         const item = row?.aweme_id || row?.title || row?.desc ? row : row?.data || row?.content || row
         if (!item || typeof item !== 'object') continue
-        const awemeId = String(item.aweme_id || item.awemeId || item.id || '').trim()
+        const awemeId = String(item.aweme_id || item.awemeId || item.note_id || item.noteId || item.id || '').trim()
         const title = String(item.title || item.desc || '').trim()
         if (!awemeId && !title) continue
+        const dedupeKey = awemeId || `${title}|${String(item.aweme_url || item.note_url || item.url || '')}`
+        if (seen.has(dedupeKey)) continue
+        seen.add(dedupeKey)
+        const explicitUrl = String(item.aweme_url || item.note_url || item.url || '').trim()
+        const fallbackUrl = awemeId
+          ? platform === 'xhs'
+            ? `https://www.xiaohongshu.com/explore/${awemeId}`
+            : platform === 'dy' || !platform
+              ? `https://www.douyin.com/video/${awemeId}`
+              : ''
+          : ''
         hits.push({
           awemeId: awemeId || undefined,
           title: title || undefined,
-          url: item.aweme_url || (awemeId ? `https://www.douyin.com/video/${awemeId}` : undefined),
+          url: explicitUrl || fallbackUrl || undefined,
           likedCount: item.liked_count != null ? String(item.liked_count) : undefined,
           commentCount: item.comment_count != null ? String(item.comment_count) : undefined,
           shareCount: item.share_count != null ? String(item.share_count) : undefined,
           collectedCount: item.collected_count != null ? String(item.collected_count) : undefined,
           nickname: item.nickname != null ? String(item.nickname) : undefined,
-          createTime: item.create_time,
+          createTime: item.create_time ?? item.time,
           sourceKeyword: item.source_keyword != null ? String(item.source_keyword) : undefined,
           sourceKind: 'keyword_search',
         })
@@ -939,17 +1010,18 @@ export function assertSafeCliPlan(plan: McCliPlan, mcRoot: string) {
   }
   const typeIdx = plan.argv.indexOf('--type')
   const typ = typeIdx >= 0 ? plan.argv[typeIdx + 1] : ''
-  if (typ && typ !== 'detail' && typ !== 'search') {
-    throw Object.assign(new Error('仅允许 --type detail|search'), { code: 'type_not_allowed' })
+  if (typ && typ !== 'detail' && typ !== 'search' && typ !== 'creator') {
+    throw Object.assign(new Error('仅允许 --type detail|search|creator'), { code: 'type_not_allowed' })
   }
-  if (typ === 'search') {
-    if (!plan.argv.includes('--keywords')) {
-      throw Object.assign(new Error('search 模式缺少 --keywords'), { code: 'keywords_required' })
+  if (typ === 'search' || typ === 'creator') {
+    const required = typ === 'search' ? '--keywords' : '--creator_id'
+    if (!plan.argv.includes(required)) {
+      throw Object.assign(new Error(`${typ} 模式缺少 ${required}`), { code: 'keywords_required' })
     }
-    // search must stay metadata-only in this adapter
+    // Metadata-only in this adapter
     const mediaIdx = plan.argv.indexOf('--get_media')
     if (mediaIdx >= 0 && String(plan.argv[mediaIdx + 1]).toLowerCase() === 'true') {
-      throw Object.assign(new Error('关键词搜索禁止顺带下载媒体'), { code: 'search_media_forbidden' })
+      throw Object.assign(new Error('关键词搜索/博主采集禁止顺带下载媒体'), { code: 'search_media_forbidden' })
     }
   }
 }
@@ -1332,6 +1404,7 @@ export async function runPlatformKeywordSearch(input: {
   spaceId: string
   platform?: McPlatform
   keywords: string
+  creatorUrl?: string
   maxNotes?: number
   browserMode?: MediaCrawlerBrowserMode
   cdpPort?: number
@@ -1342,12 +1415,17 @@ export async function runPlatformKeywordSearch(input: {
 }): Promise<{ success: boolean; task: McTask; capability: ReturnType<typeof mediacrawlerCapabilityReport> }> {
   const spaceId = String(input.spaceId || '').trim()
   if (!isSpaceId(spaceId)) throw new Error('非法空间')
-  const keywords = normalizeSearchKeyword(input.keywords)
+  const creatorUrl = normalizeCreatorProfileUrl(input.creatorUrl || '')
+  const keywords = creatorUrl || normalizeSearchKeywordList(input.keywords)
   const platform = (input.platform || 'dy') as McPlatform
   if (!['xhs', 'dy', 'ks', 'bili', 'wb'].includes(platform)) {
     throw Object.assign(new Error('该平台暂未接入关键词搜索'), { code: 'platform_unsupported' })
   }
   const maxNotes = Math.max(1, Math.min(10, Number(input.maxNotes || 10) || 10))
+  const keywordCount = creatorUrl ? 1 : keywords.split(',').map((item) => item.trim()).filter(Boolean).length || 1
+  // MC applies CRAWLER_MAX_NOTES_COUNT per keyword; keep enough raw hits so the
+  // second/third chip can still reach the final top-10 after cross-keyword ranking.
+  const collectLimit = Math.min(60, maxNotes * Math.max(1, keywordCount))
   const resolved = resolveRuntimeConfig(input.pluginConfig)
   const { config } = resolved
   const browserMode = normalizeBrowserMode(
@@ -1358,21 +1436,25 @@ export async function runPlatformKeywordSearch(input: {
     id: `mc-search-${randomUUID().replace(/-/g, '').slice(0, 12)}`,
     spaceId,
     slot: 'product',
-    source: `keyword:${keywords}`,
+    source: creatorUrl ? `creator:${creatorUrl}` : `keyword:${keywords}`,
     platform,
     status: 'queued',
     loginPhase: 'not_prepared',
     runner: input.runner ? 'injected' : 'live',
     createdAt: Date.now(),
     updatedAt: Date.now(),
-    mode: 'search',
+    mode: creatorUrl ? 'creator' : 'search',
     keywords,
     sourceKind: 'keyword_search',
     browserMode,
     cdpPort,
-    note: `MediaCrawler --type search 关键词搜索（非热榜）；browserMode=${browserMode}` +
-      (browserMode === 'cdp_existing' ? `:@${cdpPort}` : '') +
-      '；仅元数据，不下载媒体/评论。pong≠搜索授权。',
+    note: creatorUrl
+      ? `MediaCrawler --type creator 博主主页采集；browserMode=${browserMode}` +
+        (browserMode === 'cdp_existing' ? `:@${cdpPort}` : '') +
+        '；仅元数据，不下载媒体/评论。'
+      : `MediaCrawler --type search 关键词搜索（非热榜）；browserMode=${browserMode}` +
+        (browserMode === 'cdp_existing' ? `:@${cdpPort}` : '') +
+        '；仅元数据，不下载媒体/评论。pong≠搜索授权。',
     mock: false,
   }
   upsertTask(spaceId, task)
@@ -1396,6 +1478,7 @@ export async function runPlatformKeywordSearch(input: {
       python: config.mediaCrawlerPython,
       platform,
       keywords,
+      creatorUrl: creatorUrl || undefined,
       saveDataPath: outDir,
       maxNotes,
       timeoutMs: config.mediaCrawlerTimeoutMs,
@@ -1409,6 +1492,21 @@ export async function runPlatformKeywordSearch(input: {
     task.status = 'failed'
     task.code = e?.code || 'plan_error'
     task.error = e?.message || '无法构建搜索命令'
+    task.updatedAt = Date.now()
+    upsertTask(spaceId, task)
+    return { success: false, task, capability: mediacrawlerCapabilityReport(input.pluginConfig) }
+  }
+
+  // 要弹窗扫码却没有 Playwright 的 Chromium：spawn 出去也只会在 launch 时报
+  // "Executable doesn't exist"，30 秒后落成含糊的「未获取到内容」。这里直接前置拦掉。
+  if (input.headless === false && !input.runner && !mcBrowserReady(plan.bin)) {
+    task.status = 'failed'
+    task.code = 'mc_browser_missing'
+    task.error = '采集用的 Chromium 浏览器还没下载（Playwright 自带浏览器缺失），所以扫码窗口打不开'
+    task.nextStep =
+      '到「设置 → 环境」点一次「初始化采集环境」补装采集浏览器，装好后重新点「弹窗扫码登录」即可正常开窗扫码。'
+    task.loginPhase = 'failed'
+    task.detail = `Playwright chromium executable missing for ${plan.bin}; run: ${plan.bin} -m playwright install chromium`
     task.updatedAt = Date.now()
     upsertTask(spaceId, task)
     return { success: false, task, capability: mediacrawlerCapabilityReport(input.pluginConfig) }
@@ -1440,7 +1538,7 @@ export async function runPlatformKeywordSearch(input: {
       stderr: result.stderr,
       loginSeen: cookieInjectOnly ? false : result.loginSeen,
     })
-    const hits = collectKeywordSearchHits(outDir, maxNotes)
+    const hits = collectKeywordSearchHits(outDir, collectLimit, platform)
     if (hits.length && result.exitCode === 0) {
       task.searchHits = hits
       task.collectedAt = Date.now()
@@ -1480,6 +1578,18 @@ export async function runPlatformKeywordSearch(input: {
     })
     if (!hits.length) {
       // Empty after exit 0: prefer login/restricted classification from logs over generic no_search_hits
+      if (/Executable doesn't exist at/i.test(logBlob) && /ms-playwright|chromium|playwright/i.test(logBlob)) {
+        task.status = 'failed'
+        task.code = 'mc_browser_missing'
+        task.error = '采集用的 Chromium 浏览器还没下载（Playwright 自带浏览器缺失），所以扫码窗口打不开'
+        task.nextStep =
+          '到「设置 → 环境」点一次「初始化采集环境」补装采集浏览器，装好后重新点「弹窗扫码登录」即可正常开窗扫码。'
+        task.loginPhase = 'failed'
+        task.detail = sanitizeCliLog(logBlob)
+        task.updatedAt = Date.now()
+        upsertTask(spaceId, task)
+        return { success: false, task, capability: mediacrawlerCapabilityReport(input.pluginConfig) }
+      }
       if (classified.code === 'needs_login' || /2483|请先登录/.test(logBlob)) {
         task.status = 'needs_login'
         task.loginPhase = 'needs_login'
@@ -1568,7 +1678,7 @@ export function mediacrawlerCapabilityReport(partial?: Partial<MediaCrawlerRunti
       availableInMediaCrawler: true,
       wiredInPlugin: true,
       cli: 'sidecar run_mc_main.py → MC --type search (process-scoped browserMode; no base_config edit)',
-      note: '关键词搜索（非热榜）。默认复用原版 MediaCrawler 已保存登录（.douyin_cookies.txt / browser_data），argv 不带 cookie。缺登录才扫码。',
+      note: '关键词搜索（非热榜）。优先用当前公司已授权账号的登录态（accountRef）；没有账号时才回退到原版 MediaCrawler 已保存的 .douyin_cookies.txt / browser_data。argv 不带 cookie 值。',
       maxNotesCap: 10,
       downloadsMedia: false,
       downloadsComments: false,
@@ -1583,7 +1693,7 @@ export function mediacrawlerCapabilityReport(partial?: Partial<MediaCrawlerRunti
       defaultPlatform: 'xhs',
       xhsSort: 'popularity_descending',
       officialHotSearch: false,
-      note: '行业热榜复用已接入的 --type search。抖音走原版已保存登录。小红书默认 SORT_TYPE=popularity_descending。不是全国热搜词条榜，也不是 README Pro HomeFeed。',
+      note: '行业热榜复用 --type search。优先用当前公司已授权账号（accountRef），没有账号才用采集器自己的登录。小红书默认 SORT_TYPE=popularity_descending。不是全国热搜词条榜，也不是 README Pro HomeFeed。',
     },
     contentAnalysis: {
       mcCommentWordcloud: {
@@ -1612,17 +1722,17 @@ export function mediacrawlerCapabilityReport(partial?: Partial<MediaCrawlerRunti
     notDone: [
       '自动安装依赖',
       '自动 playwright install',
-      '读取发布侧 cookies',
+      '自动验证发布账号 cookie 是否过期',
       '私有 API/签名',
-      '与发布模块共享平台登录会话',
+      '发布账号与采集器的自动共用（当前需显式传 accountRef）',
       'account blocked 时自动换号/代理/重试',
       '全国热搜词条榜 / Pro HomeFeed（无独立 --type）',
     ],
     sessionIsolation: {
-      publishAccounts: 'publish-studio 公司账号绑定 + 官方登录页凭证文件（与下载隔离）',
-      mediaCrawlerDownload: '原版 MediaCrawler 自己的 browser_data / .douyin_cookies.txt（sidecar --lt cookie，argv 不带 cookie 值）',
+      publishAccounts: 'publish-studio 公司账号绑定 + 官方登录页凭证文件（热榜搜索可通过 accountRef 复用）',
+      mediaCrawlerDownload: '原版 MediaCrawler 自己的 browser_data / .douyin_cookies.txt；有 accountRef 时优先用账号 cookie',
       sharedOfficialOAuth: false,
-      note: '会复用原版 MediaCrawler 已保存的登录，不会搬用发布模块账号。',
+      note: '发布账号和采集器仍是两套存储；热榜/关键词搜索可通过 accountRef 显式注入当前公司已授权账号的 cookie 文件，未传时才回退到 MediaCrawler 自己的 browser_data / .cookies。',
     },
     knownSetupHints: [
       '若报 Playwright Chromium 不存在：在 MediaCrawler 的 .venv 里执行 python -m playwright install chromium',

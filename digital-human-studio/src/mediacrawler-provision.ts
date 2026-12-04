@@ -12,7 +12,7 @@
  */
 import { execFileSync, spawn } from 'node:child_process'
 import { findBundledPython, findUsableSystemPython, whichSync } from './platform.js'
-import { appendFileSync, existsSync, mkdirSync, statfsSync } from 'node:fs'
+import { appendFileSync, existsSync, mkdirSync, readdirSync, statfsSync, symlinkSync, unlinkSync } from 'node:fs'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
@@ -37,6 +37,8 @@ export type McEnvStatus = {
   codeReady: boolean
   venvReady: boolean
   depsReady: boolean
+  /** Playwright 自带的 Chromium 是否已下载；没装时扫码登录窗口压根起不来 */
+  browserReady: boolean
   diskFreeMb: number | null
   ready: boolean
   steps: McEnvStep[]
@@ -67,6 +69,34 @@ export function mcVendorPython(): string {
   return process.platform === 'win32'
     ? join(mcVendorVenv(), 'Scripts', 'python.exe')
     : join(mcVendorVenv(), 'bin', 'python')
+}
+
+/**
+ * Old dev installs can keep a vendored venv whose `python`/`python3` symlinks
+ * still point at a removed cpython-3.11 runtime after the bundled runtime was
+ * upgraded to 3.12. `python -m venv` then fails ("ensurepip/venv" style error)
+ * even though `bin/python3.12` is perfectly usable. Repair the link instead of
+ * recreating a multi-hundred-MB environment.
+ */
+function repairMcVenvPythonLinks(venvDir: string): boolean {
+  if (process.platform === 'win32') return false
+  const binDir = join(venvDir, 'bin')
+  if (!existsSync(binDir)) return false
+  const pythonPath = join(binDir, 'python')
+  if (existsSync(pythonPath)) return false
+  const candidates = readdirSync(binDir).filter((name) => /^python3\.\d+$/.test(name))
+  for (const name of candidates) {
+    if (!existsSync(join(binDir, name))) continue
+    try {
+      for (const link of ['python', 'python3']) {
+        const linkPath = join(binDir, link)
+        try { unlinkSync(linkPath) } catch { /* already absent */ }
+        symlinkSync(name, linkPath)
+      }
+      if (existsSync(pythonPath)) return true
+    } catch { /* try next candidate */ }
+  }
+  return false
 }
 
 function diskFreeMb(path: string): number | null {
@@ -104,6 +134,34 @@ export function mcDepsReady(python = mcVendorPython()): boolean {
   }
 }
 
+/**
+ * Playwright 自带 Chromium 的可执行路径。
+ * 扫码登录必须有它；没下载时 MediaCrawler 会直接抛
+ * "Executable doesn't exist at .../ms-playwright/chromium-xxxx/..."。
+ */
+export function mcBrowserExecutable(python = mcVendorPython()): string {
+  if (!existsSync(python)) return ''
+  try {
+    const out = execFileSync(
+      python,
+      [
+        '-c',
+        'from playwright.sync_api import sync_playwright\np = sync_playwright().start()\nprint(p.chromium.executable_path)\np.stop()',
+      ],
+      { timeout: 30000, encoding: 'utf8' },
+    )
+    const lines = String(out || '').trim().split(/\r?\n/).filter(Boolean)
+    return lines.length ? lines[lines.length - 1].trim() : ''
+  } catch {
+    return ''
+  }
+}
+
+export function mcBrowserReady(python = mcVendorPython()): boolean {
+  const exe = mcBrowserExecutable(python)
+  return !!exe && existsSync(exe)
+}
+
 export function diagnoseMcEnv(): McEnvStatus {
   const root = mcVendorRoot()
   const venvDir = mcVendorVenv()
@@ -111,16 +169,27 @@ export function diagnoseMcEnv(): McEnvStatus {
   const codeReady = !!root
   const venvReady = existsSync(python)
   const depsReady = venvReady && mcDepsReady(python)
+  const browserReady = depsReady && mcBrowserReady(python)
   const free = diskFreeMb(pluginRoot())
 
   const steps: McEnvStep[] = [
     { key: 'code', label: '采集代码', ok: codeReady, detail: codeReady ? root : '插件内缺 vendor/media-crawler（main.py 不在）' },
     { key: 'venv', label: 'Python 环境', ok: venvReady, detail: venvReady ? venvDir : '还没建，点一次安装即可生成' },
     { key: 'deps', label: '采集依赖', ok: depsReady, detail: depsReady ? 'httpx/playwright/pydantic 等齐' : '未安装或装的版本不对' },
+    {
+      key: 'browser',
+      label: '采集浏览器',
+      ok: depsReady ? browserReady : null,
+      detail: !depsReady
+        ? '依赖没装好，先装依赖'
+        : browserReady
+          ? mcBrowserExecutable(python)
+          : 'Playwright 的 Chromium 没下载，扫码登录不会弹窗',
+    },
     { key: 'disk', label: '磁盘余量', ok: free == null ? null : free >= MIN_FREE_MB, detail: free == null ? '读不到' : `${free}MB（安装需 ≥${MIN_FREE_MB}MB）` },
   ]
 
-  const ready = codeReady && depsReady
+  const ready = codeReady && depsReady && browserReady
   return {
     root,
     venvDir,
@@ -128,6 +197,7 @@ export function diagnoseMcEnv(): McEnvStatus {
     codeReady,
     venvReady,
     depsReady,
+    browserReady,
     diskFreeMb: free,
     ready,
     steps,
@@ -137,7 +207,9 @@ export function diagnoseMcEnv(): McEnvStatus {
         ? '插件包里没有采集代码，需要重新打包'
         : free != null && free < MIN_FREE_MB
           ? `磁盘只剩 ${free}MB，装采集依赖会占约 300MB，先把盘清到 ${MIN_FREE_MB}MB 以上`
-          : '点「初始化采集环境」生成 vendor/venv 并安装依赖',
+          : depsReady && !browserReady
+            ? '采集浏览器（Chromium）还没下载，点「初始化采集环境」补装；缺它扫码登录不会弹窗'
+            : '点「初始化采集环境」生成 vendor/venv 并安装依赖',
   }
 }
 
@@ -199,6 +271,7 @@ export async function provisionMcEnv(opts: {
   }
 
   mkdirSync(status.venvDir, { recursive: true })
+  const repairedLinks = !existsSync(status.python) && repairMcVenvPythonLinks(status.venvDir)
 
   if (!existsSync(status.python)) {
     const uv = hasBinary('uv')
@@ -219,7 +292,12 @@ export async function provisionMcEnv(opts: {
       return { success: false, steps, status: diagnoseMcEnv(), hint: '建 venv 失败：多半是机器上没有 python3/uv，或 python 缺 venv 模块。' }
     }
   } else {
-    steps.push({ key: 'venv', label: 'Python 环境', ok: true, detail: '已存在，跳过' })
+    steps.push({
+      key: 'venv',
+      label: 'Python 环境',
+      ok: true,
+      detail: repairedLinks ? `${status.venvDir}（已修复指向旧版 Python 的软链接）` : '已存在，跳过',
+    })
   }
 
   if (!mcDepsReady(status.python)) {
@@ -265,6 +343,30 @@ export async function provisionMcEnv(opts: {
     }
   } else {
     steps.push({ key: 'deps', label: '采集依赖', ok: true, detail: '已安装，跳过' })
+  }
+
+  // 依赖装好 ≠ 能开浏览器：Playwright 的 Chromium 要单独下载（约 100MB）。
+  if (!mcBrowserReady(status.python)) {
+    const r = await run(status.python, ['-m', 'playwright', 'install', 'chromium'], {
+      timeoutMs: 900_000,
+      logFile: opts.logFile,
+    })
+    steps.push({
+      key: 'browser',
+      label: '采集浏览器',
+      ok: r.ok,
+      detail: r.ok ? 'Chromium 已下载（扫码登录靠它开窗）' : r.output.slice(-1200),
+    })
+    if (!r.ok) {
+      return {
+        success: false,
+        steps,
+        status: diagnoseMcEnv(),
+        hint: '浏览器下载失败，多半是网络问题；可手动跑 vendor/venv/bin/python -m playwright install chromium',
+      }
+    }
+  } else {
+    steps.push({ key: 'browser', label: '采集浏览器', ok: true, detail: '已安装，跳过' })
   }
 
   const after = diagnoseMcEnv()

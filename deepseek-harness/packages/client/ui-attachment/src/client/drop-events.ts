@@ -36,9 +36,14 @@ export function installDocumentDropEvents(
   setDragActive: (active: boolean) => void,
   readFileDrag: (transfer: DataTransfer) => File | undefined,
 ): () => void {
+  const nativeFileDrop = (event: globalThis.DragEvent): boolean =>
+    event.target instanceof Element && event.target.closest('[data-native-file-drop]') !== null
   const fileTransfer = (event: globalThis.DragEvent): DataTransfer | null => {
     const dataTransfer = event.dataTransfer
     if (dataTransfer === null || (!dataTransfer.types.includes('Files') && !dataTransfer.types.includes(FILE_DRAG_TOKEN_TYPE))) return null
+    // 页面内自带“文件拖进入库”的区域（如素材柜）自己处理拖拽：
+    // 全局输入框监听必须让路，否则会把 dropEffect 改成 none，drop 根本不触发。
+    if (nativeFileDrop(event)) return null
     if (dataTransfer.types.includes(FILE_DRAG_TOKEN_TYPE)
       && (!(event.target instanceof Element) || event.target.closest('[data-composer-card]') === null)) return null
     return dataTransfer
@@ -48,6 +53,8 @@ export function installDocumentDropEvents(
     setDragActive(false)
   }
   const onDragEnter = (event: globalThis.DragEvent): void => {
+    // 自带拖拽区接管期间，全局遮罩必须收起来，drop 时也要复位，避免遮罩卡住。
+    if (nativeFileDrop(event)) { reset(); return }
     const dataTransfer = fileTransfer(event)
     if (dataTransfer === null) return
     event.preventDefault()
@@ -55,12 +62,14 @@ export function installDocumentDropEvents(
     if (!dataTransfer.types.includes(FILE_DRAG_TOKEN_TYPE)) setDragActive(true)
   }
   const onDragOver = (event: globalThis.DragEvent): void => {
+    if (nativeFileDrop(event)) return
     const dataTransfer = fileTransfer(event)
     if (dataTransfer === null) return
     event.preventDefault()
     dataTransfer.dropEffect = canAcceptDrop ? 'copy' : 'none'
   }
   const onDragLeave = (event: globalThis.DragEvent): void => {
+    if (nativeFileDrop(event)) { reset(); return }
     if (fileTransfer(event) === null) return
     dragDepth.current = Math.max(0, dragDepth.current - 1)
     if (dragDepth.current === 0) setDragActive(false)
@@ -69,6 +78,8 @@ export function installDocumentDropEvents(
     if ((event.target === document.documentElement || event.target === document.body) && leftViewport) reset()
   }
   const onDrop = (event: globalThis.DragEvent): void => {
+    // 自带拖拽区自己完成入库；这里只负责把全局遮罩/计数复位，绝不把文件塞进输入框。
+    if (nativeFileDrop(event)) { reset(); return }
     const dataTransfer = fileTransfer(event)
     if (dataTransfer === null) return
     event.preventDefault()

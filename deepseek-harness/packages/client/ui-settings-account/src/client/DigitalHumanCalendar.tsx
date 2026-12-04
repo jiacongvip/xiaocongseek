@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from 'react'
+import { createPortal } from 'react-dom'
 import { useRecordRail } from './DigitalHumanRecordRail.tsx'
 import { DigitalHumanDeskModal } from './DigitalHumanDeskModal.tsx'
 import css from './DigitalHumanCalendarDesk.module.css'
@@ -6,8 +7,22 @@ import { confirmCalendarDelete } from './digital-human-calendar-actions.ts'
 
 type AutoInfo = { state: 'idle' | 'running' | 'done' | 'failed' | 'unknown'; taskId?: string; at?: number; error?: string }
 type Plan = { id?: string; title: string; scheduledAt: string; platform: string; notes: string; status: 'pending' | 'published'; historyId: string; autoSend?: boolean; auto?: AutoInfo }
-type Work = { id: string; title: string; kind: string; at?: number; copyTitle?: string; coverUrl?: string }
+type Work = { id: string; title: string; kind: string; at?: number; copyTitle?: string; coverUrl?: string; mediaUrl?: string }
 const workDisplayTitle = (work?: Work | null) => (work?.copyTitle || work?.title || '').trim()
+const WORK_KIND_LABEL: Record<string, string> = {
+  'xdh-avatar-video': '数字人视频',
+  'xdh-export-video': '成品视频',
+  'xdh-audio': '语音',
+  ximg: '图片',
+  'xdh-image': '图片',
+}
+const workKindLabel = (kind: string) => WORK_KIND_LABEL[kind] || '成片'
+function workStamp(at?: number): string {
+  if (!at) return ''
+  const date = new Date(at)
+  const pad = (value: number) => String(value).padStart(2, '0')
+  return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())} ${pad(date.getHours())}:${pad(date.getMinutes())}`
+}
 type Binding = { id: string; platform: string; name: string; enabled: boolean; status: string; hasCredentialFile: boolean }
 const PLATFORM_NAME: Record<string, string> = { douyin: '抖音', xiaohongshu: '小红书', tencent: '视频号', kuaishou: '快手', bilibili: 'B站', wechat_official: '公众号' }
 const canFireBinding = (b: Binding) => b.enabled && (b.status === 'authorized' || b.status === 'ready') && b.hasCredentialFile
@@ -18,7 +33,7 @@ type PublishTask = { id: string; state: string; title: string; platform: string;
 function taskStateInfo(t: PublishTask): { label: string; pct: number; color: string } {
   if (t.state === 'accepted' || (t.verified && t.verified.ok)) return { label: '已发布（审核中）', pct: 100, color: '#267f57' }
   if (t.state === 'failed') return { label: '失败', pct: 100, color: '#b3362b' }
-  if (t.state === 'unknown') return { label: '已提交，待平台核对', pct: 100, color: '#267f57' }
+  if (t.state === 'unknown') return { label: '未确认，请到平台核对', pct: 100, color: '#b7791f' }
   if (t.state === 'cancelled') return { label: '已取消', pct: 100, color: '#9aa0a6' }
   if (t.dispatchStartedAt) return { label: '发布中…', pct: 65, color: '#7a5af5' }
   if (t.state === 'unconfirmed') return { label: '已准备，排队发送', pct: 30, color: '#7a5af5' }
@@ -123,6 +138,31 @@ export function DigitalHumanCalendar({
   const [busy, setBusy] = useState(false)
   const [loading, setLoading] = useState(true)
   const [dragWorkId, setDragWorkId] = useState('')
+  /** 左侧成片悬停预览：三条同名成片也能一眼分清哪条是哪条。 */
+  const [workPreview, setWorkPreview] = useState<{ work: Work; left: number; top: number } | null>(null)
+  const previewTimer = useRef<number | null>(null)
+  const clearPreviewTimer = () => {
+    if (previewTimer.current !== null) { window.clearTimeout(previewTimer.current); previewTimer.current = null }
+  }
+  const openWorkPreview = (work: Work, anchor: HTMLElement) => {
+    clearPreviewTimer()
+    previewTimer.current = window.setTimeout(() => {
+      if (!anchor.isConnected) return
+      const rect = anchor.getBoundingClientRect()
+      const width = 250
+      const estimated = 348
+      let left = rect.right + 10
+      if (left + width > window.innerWidth - 12) left = rect.left - width - 10
+      left = Math.max(12, Math.min(left, Math.max(12, window.innerWidth - width - 12)))
+      const top = Math.max(12, Math.min(rect.top - 6, Math.max(12, window.innerHeight - estimated - 12)))
+      setWorkPreview({ work, left, top })
+    }, 180)
+  }
+  const scheduleClosePreview = () => {
+    clearPreviewTimer()
+    previewTimer.current = window.setTimeout(() => setWorkPreview(null), 160)
+  }
+  useEffect(() => () => clearPreviewTimer(), [])
   const [publishTarget, setPublishTarget] = useState<Plan | null>(null)
   const [bindings, setBindings] = useState<Binding[]>([])
   const [picked, setPicked] = useState<string[]>([])
@@ -335,7 +375,7 @@ export function DigitalHumanCalendar({
             <h2>成片</h2>
             <span>{works.length}</span>
           </div>
-          <p className={css.trayHint}>拖到日历上任意一天，直接生成排期</p>
+          {works.length > 0 ? <p className={css.trayHint}>悬停看预览，拖到日历上任意一天，直接生成排期</p> : null}
           {works.length === 0 ? (
             <p className={css.trayEmpty}>还没有成片，去「创作」做一条。</p>
           ) : (
@@ -347,14 +387,20 @@ export function DigitalHumanCalendar({
                     className={css.trayItem}
                     data-dragging={dragWorkId === work.id ? 'on' : undefined}
                     draggable
+                    onMouseEnter={event => openWorkPreview(work, event.currentTarget)}
+                    onMouseLeave={scheduleClosePreview}
+                    onFocus={event => openWorkPreview(work, event.currentTarget)}
+                    onBlur={scheduleClosePreview}
                     onDragStart={event => {
+                      clearPreviewTimer()
+                      setWorkPreview(null)
                       setDragWorkId(work.id)
                       event.dataTransfer.setData('text/plain', work.id)
                       event.dataTransfer.effectAllowed = 'copy'
                     }}
                     onDragEnd={() => { setDragWorkId(''); setDropDay('') }}
                     onClick={() => setEditing({ ...blank(selected, defaultPlatform), title: workDisplayTitle(work) || '', historyId: work.id })}
-                    title={`拖到日历上排期：${workDisplayTitle(work) || work.id}`}
+                    title={`悬停预览；拖到日历上排期：${workDisplayTitle(work) || work.id}`}
                   >
                     {work.coverUrl ? <img className={css.trayThumb} src={work.coverUrl} alt={workDisplayTitle(work)} /> : <i className={css.trayDot} aria-hidden />}
                     <span className={css.trayName}>{workDisplayTitle(work) || '未命名成片'}</span>
@@ -575,6 +621,51 @@ export function DigitalHumanCalendar({
           )}
         </div>
       </DigitalHumanDeskModal>
+      {workPreview ? createPortal(
+        <div
+          className={css.workPreview}
+          style={{ left: workPreview.left, top: workPreview.top }}
+          role="dialog"
+          aria-label={`成片预览：${workDisplayTitle(workPreview.work) || '未命名成片'}`}
+          onMouseEnter={clearPreviewTimer}
+          onMouseLeave={scheduleClosePreview}
+        >
+          <div className={css.workPreviewStage}>
+            {workPreview.work.kind === 'xdh-audio' && workPreview.work.mediaUrl ? (
+              <div className={css.workPreviewAudioWrap}>
+                <i className={css.workPreviewAudioGlyph} aria-hidden>♪</i>
+                <audio className={css.workPreviewAudio} src={workPreview.work.mediaUrl} controls preload="metadata" />
+                <span className={css.workPreviewAudioHint}>点播放试听这条语音</span>
+              </div>
+            ) : workPreview.work.kind === 'ximg' || workPreview.work.kind === 'xdh-image' ? (
+              workPreview.work.mediaUrl || workPreview.work.coverUrl
+                ? <img className={css.workPreviewImg} src={workPreview.work.mediaUrl || workPreview.work.coverUrl} alt="" />
+                : <span className={css.workPreviewEmpty}>这张图没有可显示的地址</span>
+            ) : workPreview.work.mediaUrl ? (
+              <video
+                className={css.workPreviewVideo}
+                src={workPreview.work.mediaUrl}
+                poster={workPreview.work.coverUrl}
+                autoPlay
+                muted
+                loop
+                playsInline
+                controls
+              />
+            ) : workPreview.work.coverUrl ? (
+              <img className={css.workPreviewImg} src={workPreview.work.coverUrl} alt="" />
+            ) : (
+              <span className={css.workPreviewEmpty}>这条成片还没有可预览的画面</span>
+            )}
+          </div>
+          <div className={css.workPreviewCopy}>
+            <strong>{workDisplayTitle(workPreview.work) || '未命名成片'}</strong>
+            <small>{[workKindLabel(workPreview.work.kind), workStamp(workPreview.work.at)].filter(Boolean).join(' · ')}</small>
+            <em>拖动到日历上排期 · 点一下新建排期</em>
+          </div>
+        </div>,
+        document.body,
+      ) : null}
       {flight ? (
         <div className={css.flyDot} style={{ left: flight.x, top: flight.y, transform: flight.go ? `translate(${flight.dx}px, ${flight.dy}px) scale(.55)` : 'translate(0px, 0px) scale(1)', opacity: flight.go ? 0.25 : 1 }} />
       ) : null}

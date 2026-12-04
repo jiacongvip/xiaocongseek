@@ -31,6 +31,42 @@ const m = await import(pathToFileURL(join(pluginRoot, 'dist/industry-hotboard.js
 
 {
   const preview = m.resolveIndustryHotboardQuery({
+    brief: { keywords: '家政,保洁 #收纳' },
+  })
+  assert.equal(preview.usedFallback, false)
+  assert.equal(preview.source, 'brief')
+  assert.deepEqual(preview.parts, ['家政', '保洁', '收纳'])
+}
+
+{
+  const plan = m.fallbackIndustryTopicPlan({
+    identity: '做小程序开发的技术负责人',
+    business: '帮个体商家搭自己的小程序',
+    audience: '常州本地个体户',
+    keywords: '小程序开发,常州,自己的小程序',
+    pains: '模板小程序改字还要加钱 / 做出来没人用',
+  }, '常州小程序')
+  assert.equal(plan.source, 'fallback')
+  assert.ok(plan.directions.length >= 4)
+  assert.ok(plan.directions.some((item) => item.title.includes('模板')))
+  assert.ok(plan.directions.every((item) => item.query && item.keywords.length))
+}
+
+{
+  const plan = m.normalizeIndustryTopicPlan({
+    directions: [
+      { title: '模板小程序为什么第二年就废了', angle: '击中续费痛点', query: '小程序 模板 收费', keywords: ['小程序', '模板'], platforms: ['dy'] },
+      { title: '小程序做完没人用', angle: '击中获客痛点', query: '小程序 没人用 引流', keywords: ['小程序', '引流'], platforms: ['xhs'] },
+      { title: '自己的小程序和平台店铺区别', angle: '建立专业信任', query: '自己的小程序 平台 区别', keywords: ['小程序', '平台'], platforms: ['dy', 'xhs'] },
+    ],
+  }, {}, '常州小程序')
+  assert.equal(plan.source, 'ai')
+  assert.equal(plan.directions.length, 3)
+  assert.deepEqual(plan.directions[0].platforms, ['dy'])
+}
+
+{
+  const preview = m.resolveIndustryHotboardQuery({
     brief: { business: '全屋定制' },
     override: '门窗 铝门窗',
   })
@@ -46,6 +82,29 @@ const m = await import(pathToFileURL(join(pluginRoot, 'dist/industry-hotboard.js
   assert.equal(ranked[0].title, '高赞')
   assert.equal(ranked[0].rank, 1)
   assert.equal(ranked[0].sourceKind, 'keyword_search')
+}
+
+{
+  const ranked = m.rankIndustrySampleHits([
+    { title: '中文计数', likedCount: '1.2万', commentCount: '300', sourceKind: 'keyword_search' },
+    { title: '普通数字', likedCount: '9000', commentCount: '0', sourceKind: 'keyword_search' },
+  ])
+  assert.equal(ranked[0].title, '中文计数')
+  assert.equal(ranked[0].engagementScore, 12300)
+}
+
+{
+  const ranked = m.rankIndustrySampleHits([
+    ...Array.from({ length: 11 }, (_, i) => ({
+      title: `低互动 ${i}`,
+      likedCount: '1',
+      commentCount: '0',
+      sourceKind: 'keyword_search',
+    })),
+    { title: '第 12 条爆款', likedCount: '9.9万', commentCount: '0', sourceKind: 'keyword_search' },
+  ])
+  assert.equal(ranked.length, 10)
+  assert.equal(ranked[0].title, '第 12 条爆款')
 }
 
 {
@@ -69,6 +128,18 @@ const m = await import(pathToFileURL(join(pluginRoot, 'dist/industry-hotboard.js
   assert.equal(loaded?.query, '瓷砖')
   assert.equal(loaded?.officialHotSearch, false)
   assert.equal(loaded?.hits[0].title, '岩板')
+
+  const dyBoard = {
+    ...board,
+    platform: 'dy',
+    query: '抖音搜索词',
+    sortNote: '抖音搜索按关键词匹配',
+    collectedAt: Date.now() + 1,
+  }
+  m.saveIndustryHotboard(spaceId, dyBoard)
+  assert.equal(m.loadIndustryHotboard(spaceId, 'xhs')?.query, '瓷砖')
+  assert.equal(m.loadIndustryHotboard(spaceId, 'dy')?.query, '抖音搜索词')
+  assert.equal(m.loadIndustryHotboard(spaceId, 'xhs')?.platform, 'xhs')
 }
 
 {

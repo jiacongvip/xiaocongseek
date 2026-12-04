@@ -51,6 +51,14 @@ async function sha256(path: string) {
 }
 function digest(v: string) { return createHash('sha256').update(v).digest('hex') }
 
+/** 后台核实到底有没有真正跑完：只有 error/skipped 时才算没跑，别把“没查到”当成“没跑”。 */
+function verificationActuallyRan(result: any): boolean {
+  const v = result && result.verified
+  if (!v) return false
+  if (v.error || v.skipped) return false
+  return typeof v.titleFound === 'boolean' || typeof v.works === 'number'
+}
+
 export function listTasks(space: string) { return load(space).tasks }
 export function getTask(space: string, id: string) {
   const t = load(space).tasks.find(x => x.id === id)
@@ -165,9 +173,27 @@ async function dispatch(space: string, taskIn: Task, opts?: { dryRun?: boolean; 
       const finished = Date.now()
       if (result.executed === false && result.blocked) {
         task.state = 'unconfirmed'; task.receipt = result; task.events.push({ at: finished, code: 'executor-blocked' })
-      } else if (((result as any).verified && (result as any).verified.ok) || (result as any).adapterSuccess === true) {
-        // 平台后台已核实或平台适配器明确确认发表成功：落 accepted
-        task.state = 'accepted'; task.receipt = result; task.events.push({ at: finished, code: (result as any).verified?.ok ? 'platform-verified' : 'adapter-published' })
+      } else if ((result as any).verified && (result as any).verified.ok) {
+        // 平台后台已核实到作品：落 accepted
+        task.state = 'accepted'; task.receipt = result; task.events.push({ at: finished, code: 'platform-verified' })
+      } else if ((result as any).adapterSuccess === true && task.snapshot.platform !== 'douyin') {
+        // 非抖音：适配器明确确认发表成功即可落 accepted
+        task.state = 'accepted'; task.receipt = result; task.events.push({ at: finished, code: 'adapter-published' })
+      } else if ((result as any).adapterSuccess === true && !verificationActuallyRan(result)) {
+        // 抖音后台核实没跑起来（浏览器起不来/不是抖音）：只能先信适配器，但注明未核实
+        task.state = 'accepted'
+        task.receipt = { ...result, message: '平台发布流程已完成（后台核实不可用，未二次核对）' }
+        task.events.push({ at: finished, code: 'adapter-published-unverified' })
+      } else if ((result as any).adapterSuccess === true) {
+        // 抖音只认后台核实：适配器说“点了发布”不算数，大视频可能还在上传/平台没收到。
+        // 落 unknown 让界面提示去平台核对，绝不再写「已发布」。
+        task.state = 'unknown'
+        task.receipt = {
+          ...result,
+          message: (result as any)?.message
+            || '发布动作已执行，但抖音后台没核实到作品（可能仍在上传或没发出去），请到平台作品管理核对',
+        }
+        task.events.push({ at: finished, code: 'adapter-success-unverified' })
       } else if ((result as any).adapterFailed || (result.success === false && result.error)) {
         // 已确认没发出去：落 failed 并给出中文原因，绝不再报「待核对」
         task.state = 'failed'; task.receipt = result; task.events.push({ at: finished, code: 'executor-failed' })
@@ -245,12 +271,25 @@ function runExecutor(payload: Record<string, unknown>, python: string) {
       env: spawnRuntimeEnv({ ...process.env, PYTHONPATH: '', PYTHONUTF8: '1', PYTHONIOENCODING: 'utf-8' }),
     })
     let out = '', err = ''
-    const timer = setTimeout(() => { child.kill('SIGKILL'); reject(new Error('executor timeout')) }, payload.mode === 'dry-run' ? 15000 : 15 * 60 * 1000)
-    child.stdout.on('data', (d: Buffer) => { out += d; if (out.length > 1_000_000) child.kill('SIGKILL') })
-    child.stderr.on('data', (d: Buffer) => { err += d; if (err.length > 200_000) child.kill('SIGKILL') })
-    child.on('error', (e: Error) => { clearTimeout(timer); reject(e) })
+    let lastActivity = Date.now()
+    const touch = () => { lastActivity = Date.now() }
+    // 大视频（200MB+）慢网上传很容易超过 15 分钟；执行总超时放宽到 75 分钟，
+    // 另加“10 分钟无任何输出”的卡死看门狗，真正卡住才杀，正常慢传不会被误杀。
+    const hardTimeoutMs = payload.mode === 'dry-run' ? 15000 : 75 * 60 * 1000
+    const timer = setTimeout(() => { child.kill('SIGKILL'); reject(new Error('执行器超时（75 分钟）')) }, hardTimeoutMs)
+    const watchdog = setInterval(() => {
+      if (Date.now() - lastActivity > 10 * 60 * 1000) {
+        clearInterval(watchdog)
+        child.kill('SIGKILL')
+        reject(new Error('执行器 10 分钟没有任何输出，判定卡死并已停止'))
+      }
+    }, 30_000)
+    child.stdout.on('data', (d: Buffer) => { touch(); out += d; if (out.length > 1_000_000) child.kill('SIGKILL') })
+    child.stderr.on('data', (d: Buffer) => { touch(); err += d; if (err.length > 1_000_000) child.kill('SIGKILL') })
+    child.on('error', (e: Error) => { clearTimeout(timer); clearInterval(watchdog); reject(e) })
     child.on('close', (code: number | null) => {
       clearTimeout(timer)
+      clearInterval(watchdog)
       try {
         const lines = out.trim().split(/\n/).map(l => l.trim()).filter(Boolean)
         let parsed: any = null

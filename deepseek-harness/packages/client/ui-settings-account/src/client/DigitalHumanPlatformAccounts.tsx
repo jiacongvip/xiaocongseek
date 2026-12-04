@@ -4,6 +4,7 @@ import { useRecordRail } from './DigitalHumanRecordRail.tsx'
 import css from './DigitalHumanPlatformAccounts.module.css'
 import { DigitalHumanDeskModal } from './DigitalHumanDeskModal.tsx'
 import { DigitalHumanAccountMonitor } from './DigitalHumanAccountMonitor.tsx'
+import { platformIcon } from './platform-icons.ts'
 import {
   ACCOUNT_BIND_EMPTY,
   ACCOUNT_STATUS_LABEL,
@@ -58,6 +59,16 @@ export {
  * 现在点进去只会看到「待验证 / 还没收录」。先不渲染，等核对完再打开。
  */
 const SHOW_INBOX_PATROL = false
+
+/** 平台图标：有官方图标就用图标，没有就退回平台名首字。 */
+function PlatformGlyph({ platform, className }: { platform: string; className: string }) {
+  const icon = platformIcon(platform)
+  return (
+    <span className={className} aria-hidden>
+      {icon ? <img className={css.platformGlyph} src={icon} alt="" /> : accountPlatformLabel(platform).slice(0, 1)}
+    </span>
+  )
+}
 
 function InboxPatrolPanel({
   spaceId,
@@ -253,8 +264,14 @@ export function DigitalHumanPlatformAccounts({
     })),
   })
 
+  const addPlatformLabel = ctrl.platform ? accountPlatformLabel(ctrl.platform) : ''
+  /** 备注示例跟着平台走：平台名自带「号」的就不再补一个。 */
+  const notePlaceholder = addPlatformLabel
+    ? `例如品牌${addPlatformLabel}${addPlatformLabel.endsWith('号') ? '' : '号'}`
+    : '例如品牌抖音号'
+
   const modal = (
-    <DigitalHumanDeskModal open={ctrl.modalOpen} title={ctrl.modalTitle} onClose={ctrl.closeAccountModal}>
+    <DigitalHumanDeskModal open={ctrl.modalOpen} title={ctrl.modalTitle} onClose={ctrl.closeAccountModal} maxWidth={ctrl.login ? undefined : 720}>
       {ctrl.login ? (
         <section aria-label="登录进度">
           {ctrl.error ? <p className={css.error} role="alert">{ctrl.error}</p> : null}
@@ -286,18 +303,46 @@ export function DigitalHumanPlatformAccounts({
         >
           {ctrl.error ? <p className={css.error} role="alert">{ctrl.error}</p> : null}
           {ctrl.depsError ? <p className={css.error} role="alert">{ctrl.depsError}</p> : null}
-          <label className={css.field}>
-            平台
-            <select value={ctrl.platform} disabled={ctrl.busy || !ctrl.platforms.length} onChange={(e) => ctrl.setPlatform(e.target.value)}>
-              {!ctrl.platforms.length && <option value="">暂无可用平台（发布插件 publish-studio 未启用）</option>}
-              {ctrl.platforms.map((p) => (
-                <option key={p.key} value={p.key}>{accountPlatformLabel(p.key)}</option>
-              ))}
-            </select>
-          </label>
+          <div className={css.platformField}>
+            <div className={css.platformHead}>
+              <span className={css.platformLabel}>平台</span>
+              <span className={css.platformMeta}>
+                {ctrl.platforms.length ? `共 ${ctrl.platforms.length} 个` : '发布插件未启用'}
+              </span>
+            </div>
+            {ctrl.platforms.length ? (
+              <div className={css.platformGrid} role="group" aria-label="选择平台">
+                {ctrl.platforms.map((p) => {
+                  const active = p.key === ctrl.platform
+                  const icon = platformIcon(p.key)
+                  return (
+                    <button
+                      key={p.key}
+                      type="button"
+                      className={css.platformCell}
+                      data-on={active ? 'on' : undefined}
+                      aria-pressed={active}
+                      disabled={ctrl.busy}
+                      onClick={() => ctrl.setPlatform(p.key)}
+                    >
+                      <span className={css.platformIcon} aria-hidden>
+                        {icon
+                          ? <img className={css.platformIconImg} src={icon} alt="" />
+                          : <span className={css.platformIconMono}>{accountPlatformLabel(p.key).slice(0, 1)}</span>}
+                        <i className={css.platformTick} />
+                      </span>
+                      <span className={css.platformName}>{accountPlatformLabel(p.key)}</span>
+                    </button>
+                  )
+                })}
+              </div>
+            ) : (
+              <p className={css.hint}>暂无可用平台（发布插件 publish-studio 未启用）</p>
+            )}
+          </div>
           <label className={css.field}>
             备注
-            <input maxLength={80} value={ctrl.label} disabled={ctrl.busy} onChange={(e) => ctrl.setLabel(e.target.value)} placeholder="例如品牌抖音号" />
+            <input maxLength={80} value={ctrl.label} disabled={ctrl.busy} onChange={(e) => ctrl.setLabel(e.target.value)} placeholder={notePlaceholder} />
           </label>
           <div className={css.actions}>
             <button type="submit" className={primaryClassName} disabled={ctrl.busy || !ctrl.platform}>添加</button>
@@ -404,7 +449,7 @@ export function DigitalHumanPlatformAccounts({
           <span aria-hidden>‹</span>全部账号
         </button>
         <div className={css.detailHead}>
-          <span className={css.acctIcon} aria-hidden>{accountPlatformLabel(openAccount.platform).slice(0, 1)}</span>
+          <PlatformGlyph platform={openAccount.platform} className={css.acctIcon} />
           <div className={css.detailTitle}>
             <b title={openAccount.label}>{openAccount.label}</b>
             <small title={reason || accountPlatformLabel(openAccount.platform)}>
@@ -512,7 +557,7 @@ export function DigitalHumanPlatformAccounts({
                     className={css.acctOpen}
                     onClick={() => setOpenAccountId(account.id)}
                   >
-                    <span className={css.acctIcon} aria-hidden>{accountPlatformLabel(account.platform).slice(0, 1)}</span>
+                    <PlatformGlyph platform={account.platform} className={css.acctIcon} />
                     <span className={css.acctBody}>
                       <b title={account.label}>{account.label}</b>
                       <small title={reason || accountPlatformLabel(account.platform)}>

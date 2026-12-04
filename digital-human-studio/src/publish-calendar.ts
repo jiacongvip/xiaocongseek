@@ -3,6 +3,7 @@ import { join, dirname } from 'node:path'
 import { randomUUID } from 'node:crypto'
 import { isSpaceId, spaceAssetRoot, type SpaceStore } from './spaces.js'
 import { loadStudioHistory } from './studio-history.js'
+import { exportMediaUrl } from './export-history.js'
 
 export type AutoSendState = {
   /** 到点自动发的执行结果。`done` 只代表执行器返回，未核验平台是否真的发出。 */
@@ -68,10 +69,17 @@ function saveCalendar(spaceId: string, items: PublishPlan[]) {
   } finally { if (existsSync(temp)) unlinkSync(temp) }
 }
 export function calendarWorks(spaceId: string) {
-  // 自己剪的 mp4 走 /works/import 落成 xdh-export-video；数字人视频、语音、图片同样可排期。
+  // 日历左侧「成片」只放能发出去的东西：自己剪的 mp4（xdh-export-video）、数字人原片、图片。
+  // 语音合成/声音克隆是配音素材，不能当作品发布，留在「创作 · 配音」里，不进成片托盘。
   return loadStudioHistory(spaceId)
-    .filter(row => row.status === 'SUCCESS' && ['xdh-avatar-video', 'xdh-export-video', 'xdh-audio', 'ximg', 'xdh-image'].includes(row.kind))
-    .map(row => ({ id: row.id, title: row.title, kind: row.kind, at: row.at, copyTitle: (row as { copy?: { title?: string } }).copy?.title || '', coverUrl: (row as { copy?: { coverUrl?: string } }).copy?.coverUrl || '' }))
+    .filter(row => row.status === 'SUCCESS' && ['xdh-avatar-video', 'xdh-export-video', 'ximg', 'xdh-image'].includes(row.kind))
+    .map(row => ({
+      id: row.id, title: row.title, kind: row.kind, at: row.at,
+      copyTitle: (row as { copy?: { title?: string } }).copy?.title || '',
+      coverUrl: (row as { copy?: { coverUrl?: string } }).copy?.coverUrl || '',
+      // 日历左侧成片列表悬停预览用：老记录没写 mediaUrl 时按导出件地址补一条可播链接
+      mediaUrl: row.mediaUrl || (row.kind === 'xdh-export-video' ? exportMediaUrl(spaceId, row.id) : ''),
+    }))
 }
 function text(value: unknown, label: string, limit: number): string {
   if (typeof value !== 'string' || value.trim().length > limit) throw new Error(`${label}格式无效或过长`)

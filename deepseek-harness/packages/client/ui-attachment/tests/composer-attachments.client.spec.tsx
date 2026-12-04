@@ -116,6 +116,23 @@ describe('ComposerAttachments', () => {
     expect(view.queryByRole('status')).toBeNull()
   })
 
+  it('leaves file drops to elements marked data-native-file-drop', () => {
+    const onAddFiles = vi.fn()
+    const view = render(<ComposerAttachments {...props({ onAddFiles })} />)
+    const zone = document.createElement('div')
+    zone.setAttribute('data-native-file-drop', 'material')
+    document.body.append(zone)
+    const image = attachment('material-drop').file
+    const dataTransfer = { types: ['Files'], files: [image], items: [], dropEffect: 'none' }
+    expect(fireEvent.dragEnter(zone, { dataTransfer })).toBe(true)
+    expect(view.queryByRole('status')).toBeNull()
+    expect(fireEvent.dragOver(zone, { dataTransfer })).toBe(true)
+    expect(dataTransfer.dropEffect).toBe('none')
+    expect(fireEvent.drop(zone, { dataTransfer })).toBe(true)
+    expect(onAddFiles).not.toHaveBeenCalled()
+    zone.remove()
+  })
+
   it('reports dropped directories from the entry API beside the dropped files', () => {
     const onAddFiles = vi.fn()
     render(<ComposerAttachments {...props({ onAddFiles })} />)

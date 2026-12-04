@@ -131,29 +131,87 @@ class DouYinLogin(AbstractLogin):
         try:
             # check dialog box is auto popup and wait for 10 seconds
             await self.context_page.wait_for_selector(dialog_selector, timeout=1000 * 10)
+            return
         except Exception as e:
             utils.logger.error(f"[DouYinLogin.popup_login_dialog] login dialog box does not pop up automatically, error: {e}")
             utils.logger.info("[DouYinLogin.popup_login_dialog] login dialog box does not pop up automatically, we will manually click the login button")
+
+        # 2026-12 抖音首页改版：右上角登录是 <button>（内部 span 文案），旧的
+        # //p[text()='登录'] 选择器点不到，而且 Playwright 的可点击性检查会被浮层挡住。
+        # 这里改成多选择器 + JS 原生 click 兜底。
+        clicked = False
+        for sel in ("xpath=//button[normalize-space(.)='登录']", "xpath=//p[normalize-space(.)='登录']"):
             try:
-                login_button_ele = self.context_page.locator("xpath=//p[text() = '登录']")
-                await login_button_ele.click(timeout=5000)
-                await asyncio.sleep(0.5)
-            except Exception as click_err:
-                utils.logger.warning(
-                    f"[DouYinLogin.popup_login_dialog] login button not found within timeout, skip: {click_err}"
-                )
-                return
+                el = self.context_page.locator(sel).first
+                if await el.count():
+                    await el.click(timeout=3000)
+                    clicked = True
+                    break
+            except Exception:
+                continue
+        if not clicked:
+            try:
+                clicked = bool(await self.context_page.evaluate(
+                    """() => {
+                        const nodes = Array.from(document.querySelectorAll('button, div, span, p, a'));
+                        const hit = nodes.find(e => (e.textContent || '').trim() === '登录' && e.offsetParent !== null);
+                        if (!hit) return false;
+                        hit.click();
+                        return true;
+                    }"""
+                ))
+            except Exception:
+                clicked = False
+
+        if not clicked:
+            utils.logger.warning("[DouYinLogin.popup_login_dialog] login button not found; waiting for manual login in the visible window")
+            return
+
+        try:
+            await self.context_page.wait_for_selector(dialog_selector, timeout=1000 * 8)
+            # 面板可能默认停在验证码/密码登录，切回扫码
+            for tab in ("xpath=//*[normalize-space(text())='扫码登录']", "text=扫码登录"):
+                try:
+                    el = self.context_page.locator(tab).first
+                    if await el.count():
+                        await el.click(timeout=2000)
+                        break
+                except Exception:
+                    continue
+            utils.logger.info("[DouYinLogin.popup_login_dialog] login panel opened")
+        except Exception as e:
+            utils.logger.warning(f"[DouYinLogin.popup_login_dialog] login panel not detected after click: {e}")
 
     async def login_by_qrcode(self):
         utils.logger.info("[DouYinLogin.login_by_qrcode] Begin login douyin by qrcode...")
-        qrcode_img_selector = "xpath=//div[@id='animate_qrcode_container']//img"
-        base64_qrcode_img = await utils.find_login_qrcode(
-            self.context_page,
-            selector=qrcode_img_selector
+        # 旧版动画容器 + 2026-12 新版登录面板里的二维码图
+        qrcode_selectors = (
+            "xpath=//div[@id='animate_qrcode_container']//img",
+            "xpath=//div[@id='login-panel-new']//img[contains(@src,'data:image')]",
+            "xpath=//div[@id='douyin-login-new-id']//img[contains(@src,'data:image')]",
         )
+        base64_qrcode_img = ""
+        for sel in qrcode_selectors:
+            try:
+                if not await self.context_page.locator(sel).count():
+                    continue
+            except Exception:
+                continue
+            base64_qrcode_img = await utils.find_login_qrcode(self.context_page, selector=sel)
+            if base64_qrcode_img:
+                break
+
         if not base64_qrcode_img:
-            utils.logger.info("[DouYinLogin.login_by_qrcode] login qrcode not found please confirm ...")
-            sys.exit()
+            # 浏览器是可见的：二维码就画在窗口里，不需要终端再画一遍。
+            # 原实现这里 sys.exit()，等于 30 秒后把窗口关掉，用户根本来不及扫。
+            if getattr(config, "HEADLESS", True):
+                # 无人值守模式没法扫码：保持原行为尽快退出，别让任务白等十分钟
+                utils.logger.warning("[DouYinLogin.login_by_qrcode] qrcode not found in headless mode; aborting login")
+                sys.exit()
+            utils.logger.info(
+                "[DouYinLogin.login_by_qrcode] qrcode not parsed; visible window stays open for manual scan/login"
+            )
+            return
 
         partial_show_qrcode = functools.partial(utils.show_qrcode, base64_qrcode_img)
         asyncio.get_running_loop().run_in_executor(executor=None, func=partial_show_qrcode)

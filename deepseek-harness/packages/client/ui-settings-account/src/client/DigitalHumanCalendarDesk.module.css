@@ -167,6 +167,118 @@
   white-space: nowrap;
 }
 
+/* 悬停预览：贴在成片行右侧浮出，静音循环播放，不占列表空间。
+   走 portal 挂到 body，拿不到 .root 里的局部变量，所以直接用全局主题 token。 */
+.workPreview {
+  position: fixed;
+  z-index: 60;
+  box-sizing: border-box;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  width: 250px;
+  padding: 8px;
+  border: 1px solid var(--dsw-alias-border-l2, #e8e9f2);
+  border-radius: 14px;
+  background: var(--dsw-alias-bg-layer-2, #fff);
+  box-shadow: 0 18px 44px rgba(0, 0, 0, 0.28);
+  color: var(--dsw-alias-label-primary, #17181d);
+}
+
+.workPreviewStage {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 132px;
+  max-height: 300px;
+  overflow: hidden;
+  border-radius: 10px;
+  background: #111214;
+}
+
+.workPreviewVideo,
+.workPreviewImg {
+  display: block;
+  width: 100%;
+  max-height: 300px;
+  background: #111214;
+  object-fit: contain;
+}
+
+.workPreviewAudio {
+  width: 100%;
+  height: 32px;
+}
+
+.workPreviewAudioWrap {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 10px;
+  width: 100%;
+  padding: 18px 12px 14px;
+}
+
+.workPreviewAudioGlyph {
+  display: grid;
+  place-items: center;
+  width: 42px;
+  height: 42px;
+  border: 1px solid var(--dsw-alias-border-l3, #dddee2);
+  border-radius: 50%;
+  background: var(--dsw-alias-bg-module-platform, #f4f4f5);
+  color: var(--dsw-alias-label-primary, #17181d);
+  font-size: 17px;
+  font-style: normal;
+}
+
+.workPreviewAudioHint {
+  color: var(--dsw-alias-label-tertiary, #9a9ca3);
+  font-size: 11px;
+}
+
+.workPreviewEmpty {
+  padding: 26px 16px;
+  color: var(--dsw-alias-label-tertiary, #9a9ca3);
+  font-size: 11.5px;
+  line-height: 1.6;
+  text-align: center;
+}
+
+.workPreviewCopy {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  min-width: 0;
+  padding: 0 4px 2px;
+}
+
+.workPreviewCopy strong {
+  display: -webkit-box;
+  overflow: hidden;
+  font-size: 12.5px;
+  font-weight: 600;
+  line-height: 1.45;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+}
+
+.workPreviewCopy small {
+  overflow: hidden;
+  color: var(--dsw-alias-label-tertiary, #9a9ca3);
+  font-size: 11px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.workPreviewCopy em {
+  color: var(--dsw-alias-label-tertiary, #9a9ca3);
+  font-size: 11px;
+  font-style: normal;
+  line-height: 1.5;
+  opacity: 0.85;
+}
+
 .day[data-drop='on'] {
   background: var(--card);
   box-shadow: inset 0 0 0 1.5px var(--purple);

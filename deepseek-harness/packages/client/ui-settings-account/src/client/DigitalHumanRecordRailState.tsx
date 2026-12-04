@@ -47,7 +47,7 @@ export function recordRailSignature(model: RecordRailModel | null): string {
 }
 
 export function shouldShowRecordRail(appPage: string, companyOpen: boolean, hasCompanyContext = true): boolean {
-  if (appPage === 'home' || appPage === 'industry-hotboard' || appPage === 'creator-watchlist') return false
+  if (appPage === 'home' || appPage === 'industry-hotboard' || appPage === 'creator-watchlist' || appPage === 'templates') return false
   if (appPage === 'companies') return companyOpen
   if (appPage === 'publish' || appPage === 'video-download') return hasCompanyContext
   return appPage === 'create'

@@ -178,14 +178,21 @@ class XiaoHongShuLogin(AbstractLogin):
             utils.logger.info("[XiaoHongShuLogin.login_by_qrcode] login failed , have not found qrcode please check ....")
             # if this website does not automatically popup login dialog box, we will manual click login button
             await asyncio.sleep(0.5)
-            login_button_ele = self.context_page.locator("xpath=//*[@id='app']/div[1]/div[2]/div[1]/ul/div[1]/button")
-            await login_button_ele.click()
+            try:
+                login_button_ele = self.context_page.locator("xpath=//*[@id='app']/div[1]/div[2]/div[1]/ul/div[1]/button")
+                await login_button_ele.click(timeout=5000)
+            except Exception as e:
+                utils.logger.warning(f"[XiaoHongShuLogin.login_by_qrcode] login button click failed: {e}")
             base64_qrcode_img = await utils.find_login_qrcode(
                 self.context_page,
                 selector=qrcode_img_selector
             )
             if not base64_qrcode_img:
-                sys.exit()
+                # 可见窗口里二维码就在页面上，不需要终端再画；别在这里退出把窗口关掉
+                if getattr(config, "HEADLESS", True):
+                    utils.logger.warning("[XiaoHongShuLogin.login_by_qrcode] qrcode not found in headless mode; aborting login")
+                    sys.exit()
+                utils.logger.info("[XiaoHongShuLogin.login_by_qrcode] qrcode not parsed; visible window stays open for manual scan/login")
 
         # get not logged session
         current_cookie = await self.browser_context.cookies()
@@ -196,8 +203,9 @@ class XiaoHongShuLogin(AbstractLogin):
         # fix issue #12
         # we need to use partial function to call show_qrcode function and run in executor
         # then current asyncio event loop will not be blocked
-        partial_show_qrcode = functools.partial(utils.show_qrcode, base64_qrcode_img)
-        asyncio.get_running_loop().run_in_executor(executor=None, func=partial_show_qrcode)
+        if base64_qrcode_img:
+            partial_show_qrcode = functools.partial(utils.show_qrcode, base64_qrcode_img)
+            asyncio.get_running_loop().run_in_executor(executor=None, func=partial_show_qrcode)
 
         utils.logger.info(f"[XiaoHongShuLogin.login_by_qrcode] waiting for scan code login, remaining time is 120s")
         try:

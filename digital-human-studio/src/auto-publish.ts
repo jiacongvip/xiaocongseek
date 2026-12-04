@@ -114,7 +114,7 @@ async function firePlan(space: string, plan: PublishPlan, studio: any, dryRun: b
         : String((finalTask as any)?.receipt?.message || '平台发布已完成'))
       : mapped === 'failed'
         ? String(finalTask?.receipt?.error || result?.error || '发布失败，请查看任务日志')
-        : '执行器已返回，平台是否真的发出未核验，请到平台看一眼'
+        : String(finalTask?.receipt?.message || '执行器已返回，平台是否真的发出未核验，请到平台看一眼')
     setPlanAuto(space, plan.id, { state: mapped as any, taskId: task.id, at: Date.now(), error })
     // 平台已确认发出去的，排期直接标已发（绿色），不用人工再点
     if (isAccepted) markPlanPublished(space, plan.id)

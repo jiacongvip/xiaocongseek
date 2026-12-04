@@ -2153,33 +2153,59 @@ class BaseFileUploader(object):
         return None
 
     async def confirm_douyin_detail_page(self, page):
-        """抖音发布两步走：第一步进详情页，第二步点底部固定「发布」才真正提交。"""
+        """抖音发布两步走：第一步进详情页，第二步点底部固定「发布」才真正提交。
+
+        返回 True 只代表「已离开视频发布页，平台接受了提交」；如果一直停在 /content/upload
+        或 /content/post/，说明视频没传完/按钮没点成，必须返回 False 并把原因写进 last_publish_error，
+        不能再无条件返回 True 造成「记录已发布、平台没有作品」。
+        """
         clicked = 0
-        for _ in range(6):
+        saw_detail = False
+        for _ in range(15):
             # 出现短信验证/登录失效等拦截时别再盲点「发布」
             blocker = await self.detect_common_blocker(page)
             if blocker:
                 self.last_publish_error = blocker
                 self.logger.error(blocker)
                 return False
-            if clicked >= 2:
-                return True
             url = page.url or ""
             if "/content/post/" in url:
+                saw_detail = True
                 try:
                     btn = page.locator("button.primary-cECiOJ").last
-                    if await btn.count() and await btn.is_visible():
-                        self.logger.info("  [-] 抖音详情页二次确认：点击底部「发布」")
-                        clicked += 1
-                        await btn.click(force=True)
-                        await asyncio.sleep(5)
+                    if clicked >= 2:
+                        # 已经点过两次，别再重复点，避免同一条视频被重复提交；只等页面跳转
+                        await asyncio.sleep(2)
                         continue
+                    if await btn.count() and await btn.is_visible():
+                        if await btn.is_disabled():
+                            self.logger.info("抖音详情页「发布」按钮暂不可点（视频可能仍在上传/校验）")
+                        else:
+                            self.logger.info("  [-] 抖音详情页二次确认：点击底部「发布」")
+                            clicked += 1
+                            await btn.click(force=True)
+                            await asyncio.sleep(4)
+                            continue
                 except Exception as e:
                     self.logger.warning(f"  [-] 抖音二次确认点击失败: {e}")
-                    await asyncio.sleep(2)
-                    continue
-            break
-        return True
+                await asyncio.sleep(2)
+                continue
+            if "/content/upload" in url:
+                body = " ".join((await page.locator("body").inner_text()).replace("\xa0", " ").split())
+                if any(k in body for k in ("上传中", "正在上传", "处理中", "转码中")):
+                    self.logger.info("抖音仍在视频上传页，等待上传完成后再提交，不点发布")
+                await asyncio.sleep(2)
+                continue
+            # 已跳离发布页（作品管理/详情成功页），认为平台接受了提交
+            self.logger.info(f"抖音已离开发布页：{url}")
+            return True
+
+        if saw_detail:
+            self.last_publish_error = self.last_publish_error or "抖音详情页二次发布未完成（发布按钮不可点或提交后仍停留在发布页）"
+        else:
+            self.last_publish_error = self.last_publish_error or "抖音仍停留在视频上传页，平台未接受提交（视频可能尚未上传完成）"
+        self.logger.error(self.last_publish_error)
+        return False
 
     async def find_button(self, selector_list):
         """
@@ -2480,12 +2506,106 @@ class BaseFileUploader(object):
         self.logger.info("未找到任何文件输入框定位器")
         return None
 
+    def douyin_upload_timeout_seconds(self):
+        """按视频体积估算抖音上传总超时：小文件 15 分钟兜底，大文件按体积放宽，最多 60 分钟。"""
+        try:
+            size_mb = Path(self.file_path).stat().st_size / (1024 * 1024) if self.file_path else 0
+        except Exception:
+            size_mb = 0
+        return max(900, min(3600, int(size_mb * 12) + 180))
+
+    async def wait_douyin_upload_complete(self, page):
+        """抖音视频上传完成检测。
+
+        抖音的「发布」按钮在上传过程中也可能可点，不能像通用分支那样“按钮能点就算传完”，
+        否则大视频传到 30% 就会提前进入标题/封面/发布，最终平台没收到成片，却把流程当成功。
+        这里以「页面不再显示上传中/处理中」+「进度 100% / 重新上传按钮 / 视频预览出现」为准；
+        超时按实际进度动态放宽，只有进度长时间不动才判失败，超时绝不点发布。
+        """
+        started_at = time.time()
+        timeout = self.douyin_upload_timeout_seconds()
+        last_pct = None
+        last_progress_at = started_at
+        stable = 0
+        last_log_at = 0.0
+        while True:
+            elapsed = time.time() - started_at
+            body = " ".join((await page.locator("body").inner_text()).replace("\xa0", " ").split())
+            if any(k in body for k in ("上传失败，请", "视频上传失败", "重新上传失败")):
+                self.last_publish_error = "抖音提示视频上传失败，请检查文件后重新发送"
+                self.report_progress(f"{self.platform_name}：视频上传失败", "error")
+                return False
+            if any(k in body for k in ("不支持此视频格式", "视频格式不支持", "当前浏览器不支持此视频格式")):
+                self.last_publish_error = "抖音不支持当前视频格式（建议 H.264 / MP4）"
+                self.report_progress(f"{self.platform_name}：视频格式不被平台支持", "error")
+                return False
+
+            uploading = any(k in body for k in ("上传中", "正在上传", "视频上传中", "处理中", "转码中"))
+            percents = [int(x) for x in re.findall(r"(\d{1,3})\s*%", body) if int(x) <= 100]
+            pct = max(percents) if percents else None
+            if pct is not None and pct != last_pct:
+                last_pct = pct
+                last_progress_at = time.time()
+                self.logger.info(f"抖音视频上传进度 {pct}%（已用 {elapsed:.0f}s）")
+                # 按已用时间/当前进度反推总耗时，再留 40% 余量；慢网也不会被固定超时误杀
+                if pct > 0:
+                    estimated_total = elapsed / (pct / 100.0)
+                    timeout = max(timeout, min(3600, int(estimated_total * 1.4) + 120))
+            try:
+                replace_visible = await page.locator("text=重新上传").count() > 0
+            except Exception:
+                replace_visible = False
+            try:
+                video_preview = await page.locator("video").count() > 0
+            except Exception:
+                video_preview = False
+
+            progress_done = pct is not None and pct >= 100
+            if not uploading and (progress_done or replace_visible or (pct is None and video_preview)):
+                stable += 1
+                if stable >= 2:
+                    self.logger.info(f"抖音视频上传完成（耗时 {elapsed:.0f}s，最后进度 {pct if pct is not None else '未知'}%）")
+                    self.report_progress(f"{self.platform_name}：视频上传完成")
+                    return True
+            else:
+                stable = 0
+
+            # 至少每 30 秒打一行日志，既方便用户看进度，也让执行器知道进程没卡死
+            if elapsed - last_log_at >= 30:
+                last_log_at = elapsed
+                self.logger.info(
+                    f"抖音视频上传中（{elapsed:.0f}s/{int(timeout)}s）：uploading={uploading}, "
+                    f"progress={pct if pct is not None else '未知'}, preview={video_preview}"
+                )
+
+            # 进度 8 分钟没动，基本是网络断了或平台卡住，明确失败，别无限等
+            if pct is not None and time.time() - last_progress_at > 480:
+                self.last_publish_error = f"抖音视频上传卡住：进度停在 {pct}% 超过 8 分钟，已停止，未点击发布"
+                self.report_progress(f"{self.platform_name}：视频上传卡住", "error")
+                self.logger.error(self.last_publish_error)
+                return False
+
+            if elapsed > timeout:
+                self.last_publish_error = (
+                    f"抖音视频上传超时（{int(timeout / 60)} 分钟仍未完成，"
+                    f"最后进度 {pct if pct is not None else '未知'}%），已停止，未点击发布"
+                )
+                self.report_progress(f"{self.platform_name}：视频上传超时", "error")
+                self.logger.error(self.last_publish_error)
+                return False
+
+            await asyncio.sleep(self.check_interval)
+
     async def detect_upload_status(self, page):
         """
         作用：检测上传状态
         网页中相关按钮：发布按钮选择器（）
         返回：是否上传成功
         """
+        # 抖音必须单独判：发布按钮在上传中也可点，通用分支会提前放行，导致大视频假成功
+        if self.is_douyin_platform() and self.file_type == 2:
+            return await self.wait_douyin_upload_complete(page)
+
         while True:
             try:
                 #快手平台比较特殊，没传完也可以点击发布按钮，需要等编辑画布按钮出现，才算是上传完毕
@@ -6380,7 +6500,10 @@ class BaseFileUploader(object):
                         await self.handle_wechat_official_publish_confirmation(page)
                     if self.is_douyin_platform():
                         # 抖音第一下「发布」只是进入作品详情页，底部还要再点一次「发布」才算提交
-                        await self.confirm_douyin_detail_page(page)
+                        douyin_submitted = await self.confirm_douyin_detail_page(page)
+                        if not douyin_submitted:
+                            # 没离开上传/详情页就绝不算成功，继续下一轮；错误原因已在函数里写好
+                            continue
                     if self.is_csdn_platform():
                         confirm_result = await self.handle_csdn_publish_confirmation(page)
                         if not confirm_result:

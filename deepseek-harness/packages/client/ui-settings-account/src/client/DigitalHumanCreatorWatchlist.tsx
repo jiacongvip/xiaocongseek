@@ -88,6 +88,7 @@ export function DigitalHumanCreatorWatchlist({
   const [newName, setNewName] = useState('')
   const [newPlatform, setNewPlatform] = useState<WatchPlatform>('xhs')
   const [newNote, setNewNote] = useState('')
+  const [newProfileUrl, setNewProfileUrl] = useState('')
   const [busy, setBusy] = useState(false)
   const [syncingId, setSyncingId] = useState('')
   const [downloadBusyId, setDownloadBusyId] = useState('')
@@ -154,8 +155,17 @@ export function DigitalHumanCreatorWatchlist({
     })),
   })
 
+  const openProfileEditor = (creator: WatchedCreator) => {
+    setNewName(creator.name)
+    setNewPlatform(creator.platform)
+    setNewNote(creator.note || '')
+    setNewProfileUrl(creator.profileUrl || '')
+    setAddOpen(true)
+  }
+
   const handleAddCreator = async () => {
     const name = newName.trim()
+    const profileUrl = newProfileUrl.trim()
     if (!name || busy) return
     setBusy(true)
     setError('')
@@ -172,6 +182,7 @@ export function DigitalHumanCreatorWatchlist({
             name,
             platform: newPlatform,
             note: newNote.trim(),
+            profileUrl,
           }),
         }),
       )
@@ -183,8 +194,13 @@ export function DigitalHumanCreatorWatchlist({
       if (value?.creator?.id) setSelectedCreatorId(value.creator.id)
       setNewName('')
       setNewNote('')
+      setNewProfileUrl('')
       setAddOpen(false)
-      setNotice(value.existed ? `「${name}」已在盯盘库中，已为你定位。` : `已将「${name}」加入盯盘库，点击“同步最新作品”即可拉取数据。`)
+      setNotice(
+        value.existed
+          ? `「${name}」已在盯盘库中${profileUrl ? '，主页链接已更新' : '，已为你定位'}。`
+          : `已将「${name}」加入盯盘库，点击“同步最新作品”即可拉取数据。`,
+      )
     } catch (e) {
       setError(e instanceof Error ? e.message : '添加失败')
     } finally {
@@ -219,6 +235,11 @@ export function DigitalHumanCreatorWatchlist({
 
   const handleSyncCreator = async (creator: WatchedCreator) => {
     if (syncingId) return
+    if (!creator.profileUrl && /[*＊]/.test(creator.name)) {
+      setError(`平台只返回了打码昵称「${creator.name}」，按昵称搜索定位不到本人。先补上作者主页链接，再同步最新作品。`)
+      openProfileEditor(creator)
+      return
+    }
     setSyncingId(creator.id)
     setError('')
     setNotice('')
@@ -238,7 +259,7 @@ export function DigitalHumanCreatorWatchlist({
         }),
       )
       if (!response.ok || value?.success === false) {
-        throw new Error(value?.error || '同步该博主作品失败')
+        throw new Error([value?.error, value?.nextStep].filter(Boolean).join(' ') || '同步该博主作品失败')
       }
       const list: WatchedCreator[] = Array.isArray(value?.snapshot?.creators) ? value.snapshot.creators : []
       setCreators(list)
@@ -443,6 +464,12 @@ export function DigitalHumanCreatorWatchlist({
           </div>
           <input
             className={css.input}
+            value={newProfileUrl}
+            placeholder="作者主页链接（抖音/小红书主页地址；昵称打码时必填）"
+            onChange={(e) => setNewProfileUrl(e.target.value)}
+          />
+          <input
+            className={css.input}
             value={newNote}
             placeholder="备注（可选：如风格、主推品）"
             onChange={(e) => setNewNote(e.target.value)}
@@ -561,6 +588,17 @@ export function DigitalHumanCreatorWatchlist({
                   <small>
                     上次同步：{formatSyncTime(activeCreator.lastSyncedAt)}
                     {activeCreator.note ? ` · ${activeCreator.note}` : ''}
+                    {activeCreator.profileUrl ? (
+                      <span> · 已绑定主页</span>
+                    ) : (
+                      <button
+                        type="button"
+                        className={css.linkBtn}
+                        onClick={() => openProfileEditor(activeCreator)}
+                      >
+                        {' '}· 补主页链接
+                      </button>
+                    )}
                   </small>
                 </div>
                 <div className={css.topRight}>

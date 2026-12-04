@@ -10,7 +10,7 @@ const download = readFileSync(join(root, '../src/client/DigitalHumanVideoDownloa
 
 const downloadBranch = panel.slice(
   panel.indexOf(") : appPage === 'video-download' ? ("),
-  panel.indexOf(") : appPage === 'industry-hotboard' ? ("),
+  panel.indexOf(") : appPage === 'creator-watchlist' ? ("),
 )
 const matBar = panel.slice(panel.indexOf('className={css.matBarActions}'), panel.indexOf('className={css.matBarActions}') + 700)
 

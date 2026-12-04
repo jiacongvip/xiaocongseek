@@ -448,6 +448,583 @@
   font-size: 12px;
 }
 
+/* ---------- 行业热榜引导流程 ---------- */
+.hotboardGuide {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.hotboardGuideSteps {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.hotboardGuideStep {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  height: 30px;
+  padding: 0 11px 0 7px;
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  background: var(--surface);
+  color: var(--ink3);
+  font-size: 12px;
+  font-weight: 500;
+}
+
+.hotboardGuideStep i {
+  display: grid;
+  place-items: center;
+  width: 18px;
+  height: 18px;
+  border-radius: 50%;
+  background: var(--tool);
+  color: var(--ink3);
+  font-size: 10.5px;
+  font-style: normal;
+  font-weight: 700;
+}
+
+.hotboardGuideStepOn {
+  border-color: var(--purple);
+  background: var(--purple-soft, rgba(124, 92, 255, 0.08));
+  color: var(--ink);
+}
+
+.hotboardGuideStepOn i {
+  background: var(--purple);
+  color: var(--purple-fg);
+}
+
+.hotboardGuideStepDone {
+  color: var(--ink2);
+}
+
+.hotboardGuideStepDone i {
+  background: var(--success-soft, rgba(22, 163, 74, 0.12));
+  color: var(--success);
+}
+
+.hotboardGuideCard {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+  padding: 20px;
+  border: 1px solid var(--line);
+  border-radius: 16px;
+  background: var(--card);
+}
+
+.hotboardGuideHead {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.hotboardGuideKicker {
+  color: var(--purple);
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 0.08em;
+}
+
+.hotboardGuideHead h3 {
+  margin: 0;
+  color: var(--ink);
+  font-size: 19px;
+  font-weight: 650;
+  line-height: 1.35;
+}
+
+.hotboardGuideHead p {
+  max-width: 700px;
+  margin: 0;
+  color: var(--ink2);
+  font-size: 13px;
+  line-height: 1.7;
+}
+
+.hotboardGuideSource {
+  display: inline-flex;
+  align-items: center;
+  height: 21px;
+  margin-left: 8px;
+  padding: 0 8px;
+  border-radius: 999px;
+  background: var(--success-soft, rgba(22, 163, 74, 0.12));
+  color: var(--success);
+  font-size: 11px;
+  font-weight: 600;
+  vertical-align: 1px;
+}
+
+.hotboardGuideSourceWarn {
+  background: var(--warn-soft, rgba(245, 158, 11, 0.12));
+  color: var(--warn);
+}
+
+.hotboardGuideCompanyRow {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.hotboardBriefGrid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+}
+
+.hotboardBriefItem {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-height: 62px;
+  padding: 10px 12px;
+  border: 1px solid var(--line);
+  border-radius: 11px;
+  background: var(--surface);
+}
+
+.hotboardBriefItem span {
+  color: var(--ink3);
+  font-size: 11px;
+}
+
+.hotboardBriefItem b {
+  display: -webkit-box;
+  overflow: hidden;
+  color: var(--ink);
+  font-size: 12.5px;
+  font-weight: 500;
+  line-height: 1.55;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+}
+
+.hotboardGuideHint,
+.hotboardGuideHintWarn {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  margin: 0;
+  padding: 9px 11px;
+  border-radius: 9px;
+  font-size: 12px;
+  line-height: 1.6;
+}
+
+.hotboardGuideHint {
+  background: var(--tool);
+  color: var(--ink2);
+}
+
+.hotboardGuideHintWarn {
+  border: 1px solid var(--warn-line, rgba(180, 83, 9, 0.25));
+  background: var(--warn-soft, rgba(245, 158, 11, 0.1));
+  color: var(--warn);
+}
+
+.hotboardGuideChips {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  min-height: 38px;
+  padding: 8px 10px;
+  border: 1px solid var(--line-strong);
+  border-radius: 10px;
+  background: var(--input-bg);
+}
+
+.hotboardGuideInput {
+  flex: 1 1 170px;
+  min-width: 140px;
+  height: 26px;
+  border: 0;
+  background: transparent;
+  color: var(--ink);
+  font-size: 12.5px;
+  outline: 0;
+}
+
+.hotboardGuidePresets {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  color: var(--ink3);
+  font-size: 11.5px;
+}
+
+.hotboardGuideActions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 8px;
+  padding-top: 4px;
+}
+
+.hotboardGuideActions .primary {
+  min-width: 130px;
+  height: 36px;
+}
+
+.hotboardGuideActions .ghost {
+  height: 36px;
+  padding: 0 14px;
+}
+
+.hotboardResultHead {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding-bottom: 9px;
+  border-bottom: 1px dashed var(--line);
+}
+
+.hotboardResultContext {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.hotboardResultLabel {
+  color: var(--ink3);
+  font-size: 11px;
+}
+
+.hotboardResultContext b {
+  color: var(--ink);
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.hotboardResultKeywords {
+  overflow: hidden;
+  max-width: 520px;
+  color: var(--ink2);
+  font-size: 12px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.hotboardResultActions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+
+/* ---------- AI 行业选题榜 ---------- */
+.topicDirectionGrid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
+}
+
+.topicDirectionCard {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  min-width: 0;
+  padding: 12px;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  background: var(--surface);
+  color: var(--ink);
+  text-align: left;
+  cursor: pointer;
+  transition: border-color 0.16s ease, background 0.16s ease, box-shadow 0.16s ease;
+}
+
+.topicDirectionCard:hover {
+  border-color: var(--line-strong);
+  background: var(--hover-bg);
+}
+
+.topicDirectionCardOn {
+  border-color: var(--purple);
+  background: var(--purple-soft, rgba(124, 92, 255, 0.08));
+  box-shadow: 0 0 0 2px var(--focus-ring);
+}
+
+.topicDirectionCheck {
+  display: grid;
+  place-items: center;
+  flex: none;
+  width: 20px;
+  height: 20px;
+  margin-top: 1px;
+  border: 1px solid var(--line-strong);
+  border-radius: 6px;
+  background: var(--card);
+  color: var(--purple-fg);
+  font-size: 12px;
+  font-weight: 700;
+}
+
+.topicDirectionCardOn .topicDirectionCheck {
+  border-color: var(--purple);
+  background: var(--purple);
+}
+
+.topicDirectionBody {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  gap: 5px;
+  min-width: 0;
+}
+
+.topicDirectionTop {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.topicDirectionTop b {
+  color: var(--ink);
+  font-size: 13.5px;
+  font-weight: 650;
+  line-height: 1.45;
+}
+
+.topicDirectionTop em {
+  flex: none;
+  color: var(--ink3);
+  font-size: 10.5px;
+  font-style: normal;
+}
+
+.topicDirectionAngle {
+  display: -webkit-box;
+  overflow: hidden;
+  color: var(--ink2);
+  font-size: 12px;
+  line-height: 1.6;
+  -webkit-line-clamp: 3;
+  -webkit-box-orient: vertical;
+}
+
+.topicDirectionMeta {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+}
+
+.topicDirectionMeta i {
+  padding: 2px 6px;
+  border-radius: 5px;
+  background: var(--tool);
+  color: var(--ink3);
+  font-size: 10.5px;
+  font-style: normal;
+}
+
+.topicDirectionMeta .topicDirectionPlatform {
+  background: transparent;
+  border: 1px solid var(--line);
+  color: var(--ink3);
+}
+
+.topicAdvanced {
+  border-top: 1px dashed var(--line);
+  padding-top: 8px;
+}
+
+.topicAdvanced summary {
+  color: var(--ink3);
+  font-size: 11.5px;
+  cursor: pointer;
+}
+
+.topicBoard {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding: 16px;
+  border: 1px solid var(--line);
+  border-radius: 16px;
+  background: var(--card);
+}
+
+.topicBoardHead {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.topicBoardKicker {
+  color: var(--purple);
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 0.08em;
+}
+
+.topicBoardHead h3 {
+  margin: 3px 0 4px;
+  color: var(--ink);
+  font-size: 18px;
+  font-weight: 650;
+  line-height: 1.35;
+}
+
+.topicBoardHead p {
+  margin: 0;
+  color: var(--ink2);
+  font-size: 12px;
+  line-height: 1.6;
+}
+
+.topicBoardSort {
+  flex: none;
+  padding: 4px 9px;
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  color: var(--ink3);
+  font-size: 11px;
+}
+
+.topicGrid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
+}
+
+.topicCard {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  min-width: 0;
+  padding: 12px;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  background: var(--surface);
+  color: var(--ink);
+  text-align: left;
+  cursor: pointer;
+  transition: border-color 0.16s ease, background 0.16s ease, box-shadow 0.16s ease;
+}
+
+.topicCard:hover {
+  border-color: var(--line-strong);
+  background: var(--hover-bg);
+}
+
+.topicCardOn {
+  border-color: var(--purple);
+  background: var(--purple-soft, rgba(124, 92, 255, 0.07));
+  box-shadow: 0 0 0 2px var(--focus-ring);
+}
+
+.topicRank {
+  display: grid;
+  place-items: center;
+  flex: none;
+  width: 27px;
+  height: 27px;
+  border-radius: 8px;
+  background: var(--tool);
+  color: var(--ink2);
+  font-size: 12px;
+  font-weight: 700;
+}
+
+.topicCardOn .topicRank {
+  background: var(--purple);
+  color: var(--purple-fg);
+}
+
+.topicCardBody {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  gap: 5px;
+  min-width: 0;
+}
+
+.topicCardBody b {
+  color: var(--ink);
+  font-size: 13.5px;
+  font-weight: 650;
+  line-height: 1.45;
+}
+
+.topicAngle {
+  display: -webkit-box;
+  overflow: hidden;
+  color: var(--ink2);
+  font-size: 12px;
+  line-height: 1.6;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+}
+
+.topicMeta {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+}
+
+.topicMeta i {
+  padding: 2px 6px;
+  border-radius: 5px;
+  background: var(--tool);
+  color: var(--ink3);
+  font-size: 10.5px;
+  font-style: normal;
+}
+
+.topicCardBody small {
+  overflow: hidden;
+  color: var(--ink3);
+  font-size: 11.5px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.topicSamplesHead {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 2px 2px 0;
+}
+
+.topicSamplesHead > div {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.topicSamplesHead span {
+  color: var(--ink3);
+  font-size: 11px;
+}
+
+.topicSamplesHead b {
+  color: var(--ink);
+  font-size: 13px;
+  font-weight: 600;
+}
+
 /* ---------- 行业热榜重构样式（紧凑工具栏 + 左右拆解布局） ---------- */
 .hotboardBar {
   display: flex;
@@ -948,6 +1525,21 @@
   .hotboardDetail {
     position: static;
   }
+
+  .hotboardBriefGrid,
+  .topicDirectionGrid,
+  .topicGrid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .hotboardGuideCard {
+    padding: 16px;
+  }
+
+  .hotboardResultKeywords {
+    max-width: 100%;
+    white-space: normal;
+  }
 }
 
 /* ---------- 热榜右侧转化改写抽屉增强样式 ---------- */
@@ -1191,3 +1783,32 @@
 }
 
 
+
+/* 选题页一句话入口：方向输入框，和公司下拉同一行 */
+.hotboardTopicInput {
+  flex: 1 1 240px;
+  min-width: 180px;
+  height: 32px;
+  padding: 0 11px;
+  border: 1px solid var(--line-strong);
+  border-radius: 9px;
+  background: var(--input-bg);
+  color: var(--ink);
+  font: inherit;
+  font-size: 12.5px;
+  outline: 0;
+  transition: border-color 0.16s ease;
+}
+
+.hotboardTopicInput::placeholder {
+  color: var(--ink3);
+}
+
+.hotboardTopicInput:focus {
+  border-color: var(--purple);
+  box-shadow: 0 0 0 3px var(--focus-ring);
+}
+
+.hotboardTopicInput:disabled {
+  opacity: 0.6;
+}
