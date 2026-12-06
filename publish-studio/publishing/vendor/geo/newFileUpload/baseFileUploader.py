@@ -495,6 +495,27 @@ class BaseFileUploader(object):
                 self.report_progress(f"{self.platform_name}：浏览器上下文已就绪")
 
 
+            # 小红书底部「发布」按钮封装在 closed Shadow DOM (<xhs-publish-btn>) 中，导航前挂载无侵入钩子以保留引用
+            if self.is_xiaohongshu_platform():
+                try:
+                    await context.add_init_script(r"""() => {
+                      const orig = Element.prototype.attachShadow;
+                      if (orig && !orig.__xhsPatched) {
+                        Element.prototype.attachShadow = function(init) {
+                          const root = orig.call(this, init);
+                          try {
+                            if (init && init.mode === 'closed') {
+                              Object.defineProperty(this, '__xhsShadowRoot', { value: root, configurable: true, enumerable: false });
+                            }
+                          } catch (e) {}
+                          return root;
+                        };
+                        Element.prototype.attachShadow.__xhsPatched = true;
+                      }
+                    }""")
+                except Exception as e:
+                    self.logger.warning(f"小红书 closed Shadow DOM 钩子挂载失败: {e}")
+
             # step3.创建新页面，导航到上传页面，明确指定等待domcontentloaded状态
             if not attached_mode:
                 page = context.pages[0] if context.pages else await context.new_page()
@@ -6239,7 +6260,8 @@ class BaseFileUploader(object):
                       const redEls = [];
                       const walk = (root) => {
                         for (const el of root.querySelectorAll('*')) {
-                          if (el.shadowRoot) walk(el.shadowRoot);
+                          const sr = el.shadowRoot || el.__xhsShadowRoot;
+                          if (sr) walk(sr);
                           const tag = el.tagName;
                           if (!tag || ['SCRIPT', 'STYLE', 'SVG', 'PATH', 'META', 'LINK', 'HEAD', 'HTML', 'BODY'].includes(tag)) continue;
                           if (!isVis(el)) continue;
@@ -6305,7 +6327,8 @@ class BaseFileUploader(object):
                   const bottomRedBtns = [];
                   const walk = (root) => {
                     for (const el of root.querySelectorAll('*')) {
-                      if (el.shadowRoot) walk(el.shadowRoot);
+                      const sr = el.shadowRoot || el.__xhsShadowRoot;
+                      if (sr) walk(sr);
                       if (!isVis(el)) continue;
                       const r = el.getBoundingClientRect();
                       if (!isSidebar(el) && isRedBg(el) && r.x > 220 && r.y > vh * 0.55 && r.width >= 44 && r.width <= 260 && r.height >= 28 && r.height <= 68) {
@@ -6354,7 +6377,11 @@ class BaseFileUploader(object):
                     if (aBtn !== bBtn) return bBtn - aBtn;
                     return b.getBoundingClientRect().y - a.getBoundingClientRect().y;
                   });
-                  return hits[0] || null;
+                  if (hits.length > 0) return hits[0];
+                  // 终极兜底：直接返回 <xhs-publish-btn> 宿主组件，由点击阶段按坐标精准点击右侧红色「发布」按钮
+                  const host = document.querySelector('xhs-publish-btn');
+                  if (host && isVis(host)) return host;
+                  return null;
                 }""")
                 elem = handle.as_element()
                 if elem:
@@ -6455,7 +6482,8 @@ class BaseFileUploader(object):
         return None
 
     async def click_xiaohongshu_publish_button(self, page, publish_button):
-        """可靠点击小红书底部「发布」按钮：等待解除禁用、滚动可见、常规点击失败后自动兜底强制与 DOM 点击。"""
+        """可靠点击小红书底部「发布」按钮：兼容 closed Shadow DOM (<xhs-publish-btn>)，优先真实鼠标坐标点击并等待解除禁用。"""
+        info = {}
         # 若按钮处于禁用态（例如视频转码/封面生成收尾），最多等 15 秒
         for _ in range(15):
             try:
@@ -6464,7 +6492,8 @@ class BaseFileUploader(object):
                   const cls = String(target.className || '');
                   const dis = Boolean(target.disabled || target.getAttribute('disabled') !== null || target.getAttribute('aria-disabled') === 'true' || cls.includes('disabled'));
                   const r = target.getBoundingClientRect();
-                  return { tag: target.tagName, cls: cls.slice(0, 80), disabled: dis, x: Math.round(r.x), y: Math.round(r.y), w: Math.round(r.width), h: Math.round(r.height) };
+                  const inShadow = Boolean(target.getRootNode && target.getRootNode() instanceof ShadowRoot);
+                  return { tag: target.tagName, cls: cls.slice(0, 80), disabled: dis, inShadow, x: Math.round(r.x), y: Math.round(r.y), w: Math.round(r.width), h: Math.round(r.height) };
                 }""")
                 if not info.get("disabled"):
                     self.logger.info(f"准备点击小红书发布按钮: {info}")
@@ -6473,6 +6502,22 @@ class BaseFileUploader(object):
             except Exception:
                 break
             await page.wait_for_timeout(1000)
+        # 1. 若命中 closed Shadow DOM 内真实按钮或 <xhs-publish-btn> 宿主组件，使用浏览器原生真实鼠标点击
+        if info.get("w", 0) > 0 and info.get("h", 0) > 0 and (info.get("inShadow") or info.get("tag") == "XHS-PUBLISH-BTN"):
+            if info.get("tag") == "XHS-PUBLISH-BTN":
+                cx = info["x"] + info["w"] * 0.58
+                cy = info["y"] + info["h"] * 0.5
+            else:
+                cx = info["x"] + info["w"] / 2.0
+                cy = info["y"] + info["h"] / 2.0
+            try:
+                await page.mouse.move(cx, cy)
+                await page.wait_for_timeout(120)
+                await page.mouse.click(cx, cy)
+                self.logger.info(f"小红书发布按钮已通过真实鼠标坐标点击: ({cx:.1f}, {cy:.1f}), tag={info.get('tag')}, inShadow={info.get('inShadow')}")
+                return
+            except Exception as e:
+                self.logger.warning(f"小红书鼠标坐标点击失败，继续回退常规/DOM 点击: {e}")
         try:
             await publish_button.scroll_into_view_if_needed()
         except Exception:
