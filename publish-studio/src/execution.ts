@@ -1,5 +1,5 @@
 import { createHash, randomBytes } from 'node:crypto'
-import { existsSync, mkdirSync, readFileSync, writeFileSync, renameSync, unlinkSync, createReadStream, copyFileSync, realpathSync } from 'node:fs'
+import { existsSync, mkdirSync, readFileSync, writeFileSync, appendFileSync, renameSync, unlinkSync, createReadStream, copyFileSync, realpathSync } from 'node:fs'
 import { spawn } from 'node:child_process'
 import { dirname, join, extname } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -293,25 +293,42 @@ function runExecutor(payload: Record<string, unknown>, python: string) {
       env: spawnRuntimeEnv({ ...process.env, PYTHONPATH: '', PYTHONUTF8: '1', PYTHONIOENCODING: 'utf-8' }),
     })
     let out = '', err = ''
+    const runtimeDir = String((payload as any).runtimeRoot || '')
+    const liveLogPath = runtimeDir ? join(runtimeDir, 'executor.log') : ''
+    const flushFinalLog = (code: number | null) => {
+      if (!liveLogPath) return
+      try { writeFileSync(liveLogPath, `exit=${code}\n[stdout]\n${out.slice(-200000)}\n[stderr]\n${err.slice(-100000)}`) } catch {}
+    }
+    if (liveLogPath) {
+      try { writeFileSync(liveLogPath, `[started ${new Date().toISOString()}]\n`) } catch {}
+    }
     let lastActivity = Date.now()
     const touch = () => { lastActivity = Date.now() }
     // 大视频（200MB+）慢网上传很容易超过 15 分钟；执行总超时放宽到 75 分钟，
     // 另加“10 分钟无任何输出”的卡死看门狗，真正卡住才杀，正常慢传不会被误杀。
     const hardTimeoutMs = payload.mode === 'dry-run' ? 15000 : 75 * 60 * 1000
-    const timer = setTimeout(() => { child.kill('SIGKILL'); reject(new Error('执行器超时（75 分钟）')) }, hardTimeoutMs)
+    const timer = setTimeout(() => { flushFinalLog(-1); child.kill('SIGKILL'); reject(new Error('执行器超时（75 分钟）')) }, hardTimeoutMs)
     const watchdog = setInterval(() => {
       if (Date.now() - lastActivity > 10 * 60 * 1000) {
         clearInterval(watchdog)
+        flushFinalLog(-2)
         child.kill('SIGKILL')
         reject(new Error('执行器 10 分钟没有任何输出，判定卡死并已停止'))
       }
     }, 30_000)
     child.stdout.on('data', (d: Buffer) => { touch(); out += d; if (out.length > 1_000_000) child.kill('SIGKILL') })
-    child.stderr.on('data', (d: Buffer) => { touch(); err += d; if (err.length > 1_000_000) child.kill('SIGKILL') })
-    child.on('error', (e: Error) => { clearTimeout(timer); clearInterval(watchdog); reject(e) })
+    child.stderr.on('data', (d: Buffer) => {
+      touch()
+      const chunk = d.toString('utf8')
+      err += chunk
+      if (liveLogPath) { try { appendFileSync(liveLogPath, chunk) } catch {} }
+      if (err.length > 1_000_000) child.kill('SIGKILL')
+    })
+    child.on('error', (e: Error) => { clearTimeout(timer); clearInterval(watchdog); flushFinalLog(-3); reject(e) })
     child.on('close', (code: number | null) => {
       clearTimeout(timer)
       clearInterval(watchdog)
+      flushFinalLog(code)
       try {
         const lines = out.trim().split(/\n/).map(l => l.trim()).filter(Boolean)
         let parsed: any = null
@@ -334,11 +351,6 @@ function runExecutor(payload: Record<string, unknown>, python: string) {
             json.error = explainAdapterFailure(err) || failLines[failLines.length - 1] || '平台发布失败'
           }
           if (published) json.adapterSummary = `已发布 ${published[1]}/${published[2]} 条`
-        } catch {}
-        // 留存执行器日志，方便排查
-        try {
-          const dir = String((payload as any).runtimeRoot || '')
-          if (dir) writeFileSync(join(dir, 'executor.log'), `exit=${code}\n[stdout]\n${out.slice(-200000)}\n[stderr]\n${err.slice(-100000)}`)
         } catch {}
         resolve(json)
       } catch {

@@ -1276,10 +1276,17 @@ class BaseFileUploader(object):
 
     def get_tags_list(self):
         if isinstance(self.tags, (list, tuple)):
-            return [str(tag).strip().lstrip("#") for tag in self.tags if str(tag).strip()]
-        if isinstance(self.tags, str):
-            return [tag.strip().lstrip("#") for tag in self.tags.split(",") if tag.strip()]
-        return []
+            raw_items = [str(tag) for tag in self.tags]
+        elif isinstance(self.tags, str):
+            raw_items = re.split(r"[,，\s#]+", self.tags)
+        else:
+            return []
+        result = []
+        for item in raw_items:
+            cleaned = item.strip().lstrip("#")
+            if cleaned and cleaned not in result:
+                result.append(cleaned)
+        return result
 
     async def prepare_toutiao_page(self, page):
         await page.wait_for_timeout(1000)
@@ -2470,7 +2477,7 @@ class BaseFileUploader(object):
               }
               const flat = text.replace(/\\s+/g, ' ');
               const isUploading = progressVisible || /上传中|正在上传|转码中|处理中|取消上传|校验中/.test(flat);
-              const hasUploadError = /上传失败|格式不支持|不支持此视频格式|建议上传H\.264|视频时长|超过限制|文件过大/.test(flat);
+              const hasUploadError = /上传失败|格式不支持|不支持此视频格式|建议上传H\\.264|视频时长|超过限制|文件过大/.test(flat);
               const hasVideoControl = hasVideoTag || /更换视频|重新上传|编辑封面|视频预览|裁剪封面|删除/.test(flat);
               const dropzoneEmpty = dropzoneVisible && !isUploading && !hasVideoControl;
               const publishSuccess = /发表成功|发布成功/.test(flat);
@@ -3506,6 +3513,9 @@ class BaseFileUploader(object):
                     await page.keyboard.insert_text(f"#{tag} ")
                     # 等待300毫秒
                     await page.wait_for_timeout(self.wait_timeout_500ms)
+                    if self.is_xiaohongshu_platform():
+                        await page.keyboard.press("Escape")
+                        await page.wait_for_timeout(200)
             return True
         except Exception as e:
             self.logger.error(f"Failed to add title, text and tags: {str(e)}")
@@ -6166,7 +6176,8 @@ class BaseFileUploader(object):
         try:
             verify_page = await page.context.new_page()
             while time.monotonic() < deadline:
-                await verify_page.goto(manage_url, wait_until='domcontentloaded', timeout=self.page_load_timeout)
+                goto_timeout = min(15000, max(5000, int((deadline - time.monotonic()) * 1000)))
+                await verify_page.goto(manage_url, wait_until='domcontentloaded', timeout=goto_timeout)
                 await verify_page.wait_for_timeout(2500)
                 body_text = " ".join((await verify_page.locator('body').inner_text()).replace("\xa0", " ").split())
                 if any(marker in body_text for marker in markers):
@@ -6185,10 +6196,82 @@ class BaseFileUploader(object):
                 except Exception:
                     pass
 
+    async def _log_xiaohongshu_publish_candidates(self, page):
+        try:
+            rows = await page.evaluate(r"""() => {
+              const items = [];
+              for (const el of document.querySelectorAll('button, [role="button"], .d-button, div, span')) {
+                const t = (el.innerText || el.textContent || '').replace(/\s+/g, '');
+                if (t !== '发布' && t !== '发布笔记') continue;
+                const r = el.getBoundingClientRect();
+                if (r.width < 10 || r.height < 10) continue;
+                const st = window.getComputedStyle(el);
+                items.push({
+                  tag: el.tagName,
+                  cls: String(el.className || '').slice(0, 80),
+                  text: t,
+                  disabled: Boolean(el.disabled || el.getAttribute('disabled') !== null || el.getAttribute('aria-disabled') === 'true' || String(el.className || '').includes('disabled')),
+                  bg: st.backgroundColor,
+                  x: Math.round(r.x), y: Math.round(r.y), w: Math.round(r.width), h: Math.round(r.height),
+                });
+                if (items.length >= 15) break;
+              }
+              return items;
+            }""")
+            self.logger.info(f"小红书发布按钮候选元素: {rows}")
+        except Exception as e:
+            self.logger.warning(f"扫描小红书发布按钮候选失败: {e}")
+
+    async def _find_xiaohongshu_publish_by_dom(self, page):
+        try:
+            handle = await page.evaluate_handle(r"""() => {
+              const isVis = (el) => {
+                if (!el) return false;
+                const r = el.getBoundingClientRect();
+                if (r.width < 20 || r.height < 16) return false;
+                const s = window.getComputedStyle(el);
+                return s.display !== 'none' && s.visibility !== 'hidden' && Number(s.opacity) !== 0;
+              };
+              const hits = [];
+              const walk = (root) => {
+                for (const el of root.querySelectorAll('button, [role="button"], .d-button, div, span')) {
+                  if (!isVis(el)) continue;
+                  const t = (el.innerText || el.textContent || '').replace(/\s+/g, '');
+                  if (t !== '发布') continue;
+                  const target = el.closest('button, [role="button"], .d-button') || el;
+                  if (!isVis(target)) continue;
+                  const r = target.getBoundingClientRect();
+                  if (r.x < 200 && r.y < 220) continue;
+                  if (!hits.includes(target)) hits.push(target);
+                }
+                for (const el of root.querySelectorAll('*')) {
+                  if (el.shadowRoot) walk(el.shadowRoot);
+                }
+              };
+              walk(document);
+              hits.sort((a, b) => {
+                const ra = a.getBoundingClientRect();
+                const rb = b.getBoundingClientRect();
+                const aBtn = a.tagName === 'BUTTON' || String(a.className || '').includes('publish') || String(a.className || '').includes('d-button') ? 1 : 0;
+                const bBtn = b.tagName === 'BUTTON' || String(b.className || '').includes('publish') || String(b.className || '').includes('d-button') ? 1 : 0;
+                if (aBtn !== bBtn) return bBtn - aBtn;
+                return rb.y - ra.y;
+              });
+              return hits[0] || null;
+            }""")
+            elem = handle.as_element()
+            if elem:
+                self.logger.info("通过 DOM 扫描找到小红书底部发布按钮")
+                return elem
+        except Exception as e:
+            self.logger.warning(f"小红书发布按钮 DOM 扫描失败: {e}")
+        return None
+
     async def get_xiaohongshu_publish_button(self, page):
         """定位小红书发布页底部红色「发布」按钮，先关闭可能展开的话题浮层并排除左侧「发布笔记」。"""
         try:
             await page.keyboard.press("Escape")
+            await page.evaluate("() => { if (document.activeElement && document.activeElement.blur) document.activeElement.blur(); }")
             await page.wait_for_timeout(300)
         except Exception:
             pass
@@ -6207,11 +6290,66 @@ class BaseFileUploader(object):
                     if box and box.get("x", 0) < 200 and box.get("y", 0) < 220:
                         # 左侧导航栏「发布笔记」区域，跳过
                         continue
-                    self.logger.info(f"找到小红书底部发布按钮: {sel} (idx={idx})")
+                    self.logger.info(f"找到小红书底部发布按钮: {sel} (idx={idx}, box={box})")
                     return cand
             except Exception:
                 continue
+        dom_btn = await self._find_xiaohongshu_publish_by_dom(page)
+        if dom_btn:
+            return dom_btn
+        await self._log_xiaohongshu_publish_candidates(page)
         return await self.find_button(self.publish_button_selectors)
+
+    async def click_xiaohongshu_publish_button(self, page, publish_button):
+        """可靠点击小红书底部「发布」按钮：等待解除禁用、滚动可见、常规点击失败后自动兜底强制与 DOM 点击。"""
+        # 若按钮处于禁用态（例如视频转码/封面生成收尾），最多等 15 秒
+        for _ in range(15):
+            try:
+                info = await publish_button.evaluate(r"""(el) => {
+                  const target = el.closest('button, [role="button"], .d-button') || el;
+                  const cls = String(target.className || '');
+                  const dis = Boolean(target.disabled || target.getAttribute('disabled') !== null || target.getAttribute('aria-disabled') === 'true' || cls.includes('disabled'));
+                  const r = target.getBoundingClientRect();
+                  return { tag: target.tagName, cls: cls.slice(0, 80), disabled: dis, x: Math.round(r.x), y: Math.round(r.y), w: Math.round(r.width), h: Math.round(r.height) };
+                }""")
+                if not info.get("disabled"):
+                    self.logger.info(f"准备点击小红书发布按钮: {info}")
+                    break
+                self.logger.info(f"小红书发布按钮暂不可点，等待恢复: {info}")
+            except Exception:
+                break
+            await page.wait_for_timeout(1000)
+        try:
+            await publish_button.scroll_into_view_if_needed()
+        except Exception:
+            pass
+        clicked = False
+        try:
+            await publish_button.click(timeout=10000)
+            clicked = True
+            self.logger.info("小红书发布按钮已常规点击")
+        except Exception as e:
+            self.logger.warning(f"小红书常规点击发布按钮失败，改用强制与 DOM 点击: {e}")
+        if not clicked:
+            try:
+                await publish_button.click(force=True, timeout=5000)
+                clicked = True
+                self.logger.info("小红书发布按钮已强制点击")
+            except Exception as e:
+                self.logger.warning(f"小红书强制点击发布按钮失败: {e}")
+        if not clicked:
+            try:
+                await publish_button.evaluate(r"""(el) => {
+                  const target = el.closest('button, [role="button"], .d-button') || el;
+                  target.scrollIntoView({ block: 'center', inline: 'nearest' });
+                  target.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, cancelable: true, view: window }));
+                  target.dispatchEvent(new MouseEvent('mouseup', { bubbles: true, cancelable: true, view: window }));
+                  target.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true, view: window }));
+                  if (typeof target.click === 'function') target.click();
+                }""")
+                self.logger.info("小红书发布按钮已通过 DOM 事件点击")
+            except Exception as e:
+                self.logger.warning(f"小红书 DOM 点击发布按钮失败: {e}")
 
     async def wait_xiaohongshu_publish_result(self, page, timeout_ms=30000):
         """
@@ -6724,6 +6862,8 @@ class BaseFileUploader(object):
                         await publish_button.evaluate("el => el.click()")
                     elif self.is_jianshu_platform():
                         pass
+                    elif self.is_xiaohongshu_platform():
+                        await self.click_xiaohongshu_publish_button(page, publish_button)
                     else:
                         await publish_button.click()
                     await asyncio.sleep(self.check_interval)
