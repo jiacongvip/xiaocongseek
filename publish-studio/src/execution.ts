@@ -34,6 +34,21 @@ function load(space: string): Store {
   try {
     const raw = JSON.parse(readFileSync(f, 'utf8'))
     if (raw.version !== 1 || !Array.isArray(raw.tasks)) throw new Error()
+    // 清理因应用重启/强退遗留的僵尸 running/queued 任务（当前进程 active 集合里已无执行器）
+    const now = Date.now()
+    let mutated = false
+    for (const t of raw.tasks as Task[]) {
+      if ((t.state === 'running' || t.state === 'queued') && !active.has(space + ':' + t.id) && now - (t.updatedAt || 0) > 5000) {
+        t.state = 'failed'
+        t.updatedAt = now
+        t.receipt = { ...(t.receipt || {}), success: false, error: '上次发送因应用重启或关闭而中断，可重新发送' }
+        t.events = Array.isArray(t.events) ? [...t.events, { at: now, code: 'interrupted-on-restart' }] : [{ at: now, code: 'interrupted-on-restart' }]
+        mutated = true
+      }
+    }
+    if (mutated) {
+      try { save(space, raw) } catch {}
+    }
     return raw
   } catch { throw new Error('任务索引损坏，已保留原文件') }
 }
