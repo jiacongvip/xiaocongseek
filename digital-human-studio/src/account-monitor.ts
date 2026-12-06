@@ -290,6 +290,87 @@ export function spaceAccountWorks(spaceId: string): {
   return { metrics, accounts }
 }
 
+function localDayFromMs(ms: number): { day: string; hour: number } {
+  const d = new Date(ms)
+  const y = d.getFullYear()
+  const m = String(d.getMonth() + 1).padStart(2, '0')
+  const day = String(d.getDate()).padStart(2, '0')
+  return { day: `${y}-${m}-${day}`, hour: d.getHours() }
+}
+
+function normalizePostTitle(title: string): string {
+  return String(title || '').replace(/[\s\u200b-\u200f\ufeff#，,。.!！?？:：;；“”"'‘’（）()【】\[\]]+/g, '').toLowerCase().slice(0, 28)
+}
+
+/** 复盘用：读取 publish-studio/tasks.json 里本空间已成功发布的帖子，按 (平台, packId/标题) 去重取最新。 */
+export function spacePublishedTaskMetrics(spaceId: string): RetroMetric[] {
+  const dir = publishSpaceDir(spaceId)
+  const tasksFile = join(dir, 'tasks.json')
+  const store = readJson(tasksFile)
+  const tasks: any[] = Array.isArray(store) ? store : Array.isArray(store?.tasks) ? store.tasks : []
+  const byKey = new Map<string, RetroMetric>()
+  for (const t of tasks) {
+    const state = String(t?.state || '').toLowerCase()
+    if (state !== 'accepted' && state !== 'published' && state !== 'succeeded' && state !== 'completed') continue
+    const snap = t?.snapshot && typeof t.snapshot === 'object' ? t.snapshot : {}
+    const platform = platformLabel(snap.platform || t?.platform)
+    const title = String(snap.title || '').trim()
+    const packId = String(snap.packId || '').trim() || undefined
+    const body = String(snap.body || '').trim() || undefined
+    const topics = String(snap.topics || '').trim() || undefined
+    const publishedAt = Number(t?.updatedAt || t?.createdAt || Date.now())
+    const { day, hour } = localDayFromMs(publishedAt)
+    const rawUrl = String(t?.receipt?.resultUrl || '').trim()
+    const url = rawUrl && !rawUrl.includes('/publish/success') ? rawUrl : null
+    const dedupeKey = `${platform}::${packId || normalizePostTitle(title) || String(t?.id || '')}`
+    const prev = byKey.get(dedupeKey)
+    if (prev && prev.publishedAt >= publishedAt) continue
+    byKey.set(dedupeKey, {
+      id: `published:${platform}:${packId || String(t?.id || publishedAt)}`,
+      platform,
+      externalId: String(t?.id || ''),
+      title: title || '（无标题）',
+      packId,
+      body,
+      topics,
+      source: 'published',
+      publishedAt,
+      day,
+      hour,
+      views: null,
+      likes: 0,
+      comments: 0,
+      shares: 0,
+      saves: 0,
+      engagement: 0,
+      engagementRate: null,
+      url,
+      cover: null,
+    })
+  }
+  return [...byKey.values()].sort((a, b) => b.publishedAt - a.publishedAt)
+}
+
+/** 合并账号同步作品（带真实互动数）与发布中心已发帖子：同平台同标题自动关联 packId/正文/话题，不重复计条。 */
+export function mergeSpaceRetroMetrics(accountMetrics: RetroMetric[], publishedMetrics: RetroMetric[]): RetroMetric[] {
+  const merged: RetroMetric[] = accountMetrics.map(m => ({ ...m, source: m.source || 'account' }))
+  for (const pub of publishedMetrics) {
+    const pubKey = normalizePostTitle(pub.title)
+    const matched = pubKey
+      ? merged.find(m => m.platform === pub.platform && normalizePostTitle(m.title) === pubKey)
+      : undefined
+    if (matched) {
+      if (!matched.packId && pub.packId) matched.packId = pub.packId
+      if (!matched.body && pub.body) matched.body = pub.body
+      if (!matched.topics && pub.topics) matched.topics = pub.topics
+      if (!matched.url && pub.url) matched.url = pub.url
+    } else {
+      merged.push(pub)
+    }
+  }
+  return merged.sort((a, b) => b.publishedAt - a.publishedAt)
+}
+
 export function accountMonitorCapability() {
   return {
     accountMonitor: {

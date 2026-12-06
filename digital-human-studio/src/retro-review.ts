@@ -17,6 +17,10 @@ export type RetroMetric = {
   externalId: string
   title: string
   author?: string
+  packId?: string
+  body?: string
+  topics?: string
+  source?: 'account' | 'published' | 'sample'
   publishedAt: number
   day: string
   hour: number
@@ -37,15 +41,21 @@ export type RetroCommentDoc = {
 }
 
 export type RetroTrendPoint = { day: string; works: number; engagement: number; views: number }
-export type RetroPlatformRow = { platform: string; works: number; views: number; engaged: number }
+export type RetroPlatformRow = { platform: string; works: number; views: number; engaged: number; avgEngagement: number }
 export type RetroTopWork = { id: string; platform: string; title: string; engagement: number; views: number | null }
 export type RetroBucketRow = { key: string; works: number; avgEngagement: number }
 export type RetroWordRow = { word: string; count: number; docs: number }
 export type RetroWorkRow = {
   id: string
+  platform: string
+  packId: string | null
+  source: 'account' | 'published' | 'sample'
   title: string
+  body: string | null
+  topics: string | null
   day: string
   hour: number
+  publishedAt: number
   views: number | null
   likes: number
   comments: number
@@ -53,11 +63,32 @@ export type RetroWorkRow = {
   saves: number
   engagement: number
   engagementRate: number | null
+  vsPlatformAvgPct: number | null
   url: string | null
   cover: string | null
 }
 
+export type RetroPostGroup = {
+  groupKey: string
+  packId: string | null
+  title: string
+  latestDay: string
+  latestAt: number
+  platforms: string[]
+  totalViews: number
+  totalEngagement: number
+  bestPlatform: string | null
+  items: RetroWorkRow[]
+}
+
+export type RetroPostNote = {
+  text: string
+  updatedAt: number
+}
+
 export type RetroInsights = {
+  activePlatform: string
+  allPlatforms: RetroPlatformRow[]
   totals: { works: number; views: number; engagement: number; likes: number; comments: number; shares: number; saves: number; commentsCrawled: number }
   trend: RetroTrendPoint[]
   byPlatform: RetroPlatformRow[]
@@ -67,6 +98,7 @@ export type RetroInsights = {
   topicBuckets: RetroBucketRow[]
   commentWords: RetroWordRow[]
   workRows: RetroWorkRow[]
+  postGroups: RetroPostGroup[]
 }
 
 export type RetroRule = {
@@ -84,6 +116,7 @@ export type RetroSnapshot = {
   version: 1
   spaceId: string
   skills: RetroRule[]
+  postNotes?: Record<string, RetroPostNote>
   lastScan: { at: number; source: string; works: number; comments: number; platforms: string[]; errors: string[] }
 }
 
@@ -279,9 +312,38 @@ export function scanMediaCrawlerForRetro(mcRoot: string = DETECTABLE_MC_ROOT): R
   return { metrics: dedupe(works).sort((a, b) => a.publishedAt - b.publishedAt), comments, platforms, errors }
 }
 
-/** media-desk computeInsights(state) 同口径纯计算。 */
-export function computeRetroInsights(payload: RetroScanPayload): RetroInsights {
-  const metrics = payload.metrics
+function normalizeTitleKey(title: string): string {
+  return (title || '').replace(/[\s\u200b-\u200f\ufeff#，,。.!！?？:：;；“”"'‘’（）()【】\[\]]+/g, '').toLowerCase().slice(0, 28)
+}
+
+function buildPlatformRows(list: RetroMetric[]): RetroPlatformRow[] {
+  const map = new Map<string, { works: number; views: number; engaged: number }>()
+  for (const m of list) {
+    const cur = map.get(m.platform) ?? { works: 0, views: 0, engaged: 0 }
+    cur.works += 1
+    cur.views += m.views ?? 0
+    cur.engaged += m.engagement
+    map.set(m.platform, cur)
+  }
+  return [...map.entries()]
+    .map(([platform, v]) => ({
+      platform,
+      works: v.works,
+      views: v.views,
+      engaged: v.engaged,
+      avgEngagement: Math.round(v.engaged / Math.max(1, v.works)),
+    }))
+    .sort((a, b) => b.engaged - a.engaged || b.views - a.views || b.works - a.works)
+}
+
+/** 按平台与帖子双维度计算复盘指标（兼容 media-desk 口径）。 */
+export function computeRetroInsights(payload: RetroScanPayload, platformFilter?: string): RetroInsights {
+  const allMetrics = payload.metrics
+  const allPlatforms = buildPlatformRows(allMetrics)
+  const cleanFilter = String(platformFilter || '').trim()
+  const activePlatform = cleanFilter && cleanFilter !== '全部' ? cleanFilter : ''
+  const metrics = activePlatform ? allMetrics.filter(m => m.platform === activePlatform) : allMetrics
+
   const totals = metrics.reduce((acc, m) => {
     acc.works += 1
     acc.likes += m.likes
@@ -303,20 +365,15 @@ export function computeRetroInsights(payload: RetroScanPayload): RetroInsights {
   }
   const trend = [...byDay.entries()].sort((a, b) => a[0].localeCompare(b[0])).map(([day, v]) => ({ day, ...v }))
 
-  const byPlatform = new Map<string, { works: number; views: number; engaged: number }>()
-  for (const m of metrics) {
-    const cur = byPlatform.get(m.platform) ?? { works: 0, views: 0, engaged: 0 }
-    cur.works += 1
-    cur.views += m.views ?? 0
-    cur.engaged += m.engagement
-    byPlatform.set(m.platform, cur)
-  }
-  const platformRows = [...byPlatform.entries()].map(([platform, v]) => ({ platform, ...v }))
-  const byPlatformMode = platformRows.every(p => p.views > 0) ? 'views' : 'engaged'
-  platformRows.sort((a, b) => b.views - a.views)
+  const platformRows = buildPlatformRows(metrics)
+  const byPlatformMode = platformRows.length > 0 && platformRows.every(p => p.views > 0) ? 'views' : 'engaged'
+  if (byPlatformMode === 'views') platformRows.sort((a, b) => b.views - a.views)
+
+  const avgByPlatform = new Map<string, number>()
+  for (const row of allPlatforms) avgByPlatform.set(row.platform, row.avgEngagement)
 
   const topWorks = [...metrics]
-    .sort((a, b) => b.engagement - a.engagement)
+    .sort((a, b) => b.engagement - a.engagement || (b.views ?? 0) - (a.views ?? 0))
     .slice(0, 5)
     .map(m => ({ id: m.id, platform: m.platform, title: m.title || '（无标题）', engagement: m.engagement, views: m.views }))
 
@@ -336,23 +393,78 @@ export function computeRetroInsights(payload: RetroScanPayload): RetroInsights {
 
   const workRows: RetroWorkRow[] = [...metrics]
     .sort((a, b) => b.publishedAt - a.publishedAt)
-    .map(m => ({
-      id: m.id,
-      title: m.title || '（无标题）',
-      day: m.day,
-      hour: m.hour,
-      views: m.views,
-      likes: m.likes,
-      comments: m.comments,
-      shares: m.shares,
-      saves: m.saves,
-      engagement: m.engagement,
-      engagementRate: m.engagementRate,
-      url: m.url,
-      cover: m.cover,
-    }))
+    .map(m => {
+      const platAvg = avgByPlatform.get(m.platform) ?? 0
+      const vsPlatformAvgPct = platAvg > 0 ? Math.round(((m.engagement - platAvg) / platAvg) * 100) : null
+      return {
+        id: m.id,
+        platform: m.platform,
+        packId: m.packId || null,
+        source: m.source || 'account',
+        title: m.title || '（无标题）',
+        body: m.body || null,
+        topics: m.topics || null,
+        day: m.day,
+        hour: m.hour,
+        publishedAt: m.publishedAt,
+        views: m.views,
+        likes: m.likes,
+        comments: m.comments,
+        shares: m.shares,
+        saves: m.saves,
+        engagement: m.engagement,
+        engagementRate: m.engagementRate,
+        vsPlatformAvgPct,
+        url: m.url,
+        cover: m.cover,
+      }
+    })
 
-  return { totals, trend, byPlatform: platformRows, byPlatformMode, topWorks, hourBuckets: hours, topicBuckets, commentWords, workRows }
+  // 按发片包 packId 或标题归一化聚类，生成「同内容跨平台对照」
+  const groupMap = new Map<string, RetroWorkRow[]>()
+  for (const row of workRows) {
+    const titleKey = normalizeTitleKey(row.title)
+    const key = row.packId ? `pack:${row.packId}` : titleKey ? `title:${titleKey}` : `id:${row.id}`
+    const list = groupMap.get(key) ?? []
+    list.push(row)
+    groupMap.set(key, list)
+  }
+  const postGroups: RetroPostGroup[] = [...groupMap.entries()]
+    .map(([groupKey, items]) => {
+      const sorted = [...items].sort((a, b) => b.engagement - a.engagement || (b.views ?? 0) - (a.views ?? 0) || b.publishedAt - a.publishedAt)
+      const latest = [...items].sort((a, b) => b.publishedAt - a.publishedAt)[0]
+      const totalViews = items.reduce((s, i) => s + (i.views ?? 0), 0)
+      const totalEngagement = items.reduce((s, i) => s + i.engagement, 0)
+      const best = sorted[0] && (sorted[0].engagement > 0 || (sorted[0].views ?? 0) > 0) ? sorted[0].platform : null
+      return {
+        groupKey,
+        packId: items.find(i => i.packId)?.packId || null,
+        title: latest?.title || '（无标题）',
+        latestDay: latest?.day || '',
+        latestAt: latest?.publishedAt || 0,
+        platforms: [...new Set(items.map(i => i.platform))],
+        totalViews,
+        totalEngagement,
+        bestPlatform: best,
+        items: sorted,
+      }
+    })
+    .sort((a, b) => b.latestAt - a.latestAt)
+
+  return {
+    activePlatform,
+    allPlatforms,
+    totals,
+    trend,
+    byPlatform: platformRows,
+    byPlatformMode,
+    topWorks,
+    hourBuckets: hours,
+    topicBuckets,
+    commentWords,
+    workRows,
+    postGroups,
+  }
 }
 
 const TOPIC_STOP_CHARS = new Set(['的', '了', '是', '我', '你', '他', '她', '它', '在', '有', '和', '与', '就', '都', '也', '这', '那', '个', '一', '不', '要', '说', '看', '让', '被', '把', '给', '从', '到', '为', '很', '最', '还', '会', '能', '想', '做', '用', '比', '跟', '等', '及', '或', '又', '再', '没', '只', '上', '下', '中', '里', '外', '之', '后', '前', '时', '天', '年', '月', '日', '今', '明', '昨', '你', '们', '么', '什', '怎', '哪', '多', '少'])
@@ -535,10 +647,19 @@ export function loadRetroReview(spaceId: string): RetroSnapshot | null {
   try {
     const raw = JSON.parse(readFileSync(path, 'utf8'))
     if (!raw || raw.version !== 1 || !Array.isArray(raw.skills)) return null
+    const postNotes: Record<string, RetroPostNote> = {}
+    if (raw.postNotes && typeof raw.postNotes === 'object') {
+      for (const [k, v] of Object.entries(raw.postNotes as Record<string, unknown>)) {
+        if (v && typeof v === 'object' && typeof (v as RetroPostNote).text === 'string') {
+          postNotes[k] = { text: (v as RetroPostNote).text, updatedAt: Number((v as RetroPostNote).updatedAt) || 0 }
+        }
+      }
+    }
     return {
       version: 1,
       spaceId,
       skills: raw.skills.filter((s: unknown) => s && typeof s === 'object' && typeof (s as RetroRule).id === 'string'),
+      postNotes,
       lastScan: {
         at: Number(raw.lastScan?.at) || 0,
         source: String(raw.lastScan?.source || ''),

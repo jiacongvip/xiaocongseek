@@ -842,6 +842,339 @@
   .bottomGrid {
     grid-template-columns: 1fr;
   }
+
+  .postDetailGrid {
+    grid-template-columns: 1fr;
+  }
+}
+
+/* 平台筛选栏 */
+.platformBar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.platformTab {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 32px;
+  padding: 0 13px;
+  border-radius: 999px;
+  border: 1px solid var(--line-strong);
+  background: var(--card);
+  color: var(--ink2);
+  font-size: 12.5px;
+  font-weight: 500;
+  cursor: pointer;
+  transition: background 0.16s ease, border-color 0.16s ease, color 0.16s ease;
+}
+
+.platformTab:hover {
+  background: var(--hover-bg);
+  color: var(--ink);
+}
+
+.platformTabActive {
+  border-color: var(--purple);
+  background: var(--purple);
+  color: var(--purple-fg);
+}
+
+.platformTabActive:hover {
+  background: var(--purple);
+  color: var(--purple-fg);
+}
+
+.platformTabCount {
+  font-size: 11px;
+  opacity: 0.78;
+  font-variant-numeric: tabular-nums;
+}
+
+/* 平台分布可点击钻取 */
+.barRowClickable {
+  cursor: pointer;
+  padding: 6px 8px;
+  margin: 6px -8px 0;
+  border-radius: 8px;
+  transition: background 0.16s ease;
+}
+
+.barRowClickable:hover {
+  background: var(--hover-bg);
+}
+
+/* 帖子复盘区工具栏 */
+.searchInput {
+  height: 28px;
+  padding: 0 10px;
+  border-radius: 8px;
+  border: 1px solid var(--line-strong);
+  background: var(--surface);
+  color: var(--ink);
+  font-size: 12px;
+  min-width: 170px;
+  outline: none;
+}
+
+.searchInput:focus {
+  border-color: var(--ink2);
+  background: var(--card);
+}
+
+.workRowClickable {
+  cursor: pointer;
+}
+
+.workRowSelected {
+  background: var(--surface);
+  border-color: var(--line-strong);
+}
+
+.workTitleLine {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
+.platBadge {
+  display: inline-flex;
+  align-items: center;
+  height: 19px;
+  padding: 0 7px;
+  border-radius: 999px;
+  font-size: 10.5px;
+  font-weight: 600;
+  flex: none;
+  border: 1px solid var(--line-strong);
+  background: var(--tool);
+  color: var(--ink2);
+}
+
+.platBadgeXhs {
+  border-color: color-mix(in srgb, #ef4444 30%, transparent);
+  background: color-mix(in srgb, #ef4444 10%, transparent);
+  color: #dc2626;
+}
+
+.platBadgeDouyin {
+  border-color: color-mix(in srgb, #2563eb 30%, transparent);
+  background: color-mix(in srgb, #2563eb 10%, transparent);
+  color: #2563eb;
+}
+
+.platBadgeTencent {
+  border-color: var(--brand-line);
+  background: var(--brand-soft);
+  color: var(--brand);
+}
+
+.deltaBadge {
+  display: inline-flex;
+  align-items: center;
+  height: 18px;
+  padding: 0 6px;
+  border-radius: 999px;
+  font-size: 10.5px;
+  font-weight: 500;
+  flex: none;
+  font-variant-numeric: tabular-nums;
+}
+
+.deltaUp {
+  background: var(--brand-soft);
+  color: var(--brand);
+}
+
+.deltaDown {
+  background: var(--danger-soft);
+  color: var(--danger);
+}
+
+.deltaPending {
+  background: var(--warn-soft);
+  color: var(--warn);
+}
+
+.noteTag {
+  display: inline-flex;
+  align-items: center;
+  height: 18px;
+  padding: 0 6px;
+  border-radius: 999px;
+  font-size: 10px;
+  background: var(--tool);
+  color: var(--ink2);
+  flex: none;
+}
+
+/* 单帖复盘展开面板 */
+.postDetail {
+  margin: 4px 0 10px;
+  padding: 14px 16px;
+  border-radius: 12px;
+  border: 1px solid var(--line-strong);
+  background: var(--surface);
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.postDetailGrid {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1.1fr);
+  gap: 14px;
+}
+
+.detailBlock {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.detailLabel {
+  font-size: 11.5px;
+  font-weight: 600;
+  color: var(--ink2);
+}
+
+.diagList {
+  margin: 0;
+  padding-left: 16px;
+  font-size: 12px;
+  color: var(--ink);
+  line-height: 1.65;
+}
+
+.ratioBar {
+  display: flex;
+  height: 8px;
+  border-radius: 999px;
+  overflow: hidden;
+  background: var(--tool);
+  gap: 1px;
+}
+
+.ratioLegend {
+  display: flex;
+  gap: 12px;
+  flex-wrap: wrap;
+  font-size: 11px;
+  color: var(--ink2);
+  font-variant-numeric: tabular-nums;
+}
+
+.postCopyBox {
+  font-size: 12px;
+  color: var(--ink2);
+  line-height: 1.6;
+  background: var(--card);
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  padding: 8px 10px;
+  white-space: pre-wrap;
+  max-height: 110px;
+  overflow-y: auto;
+}
+
+.noteEditor {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.noteTextarea {
+  width: 100%;
+  min-height: 68px;
+  padding: 8px 10px;
+  border-radius: 8px;
+  border: 1px solid var(--line-strong);
+  background: var(--card);
+  color: var(--ink);
+  font-size: 12.5px;
+  line-height: 1.55;
+  resize: vertical;
+  font-family: inherit;
+  box-sizing: border-box;
+}
+
+.noteActions {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+/* 同内容跨平台对照卡片 */
+.groupList {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  margin-top: 12px;
+}
+
+.groupCard {
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  background: var(--surface);
+  padding: 12px 14px;
+}
+
+.groupHead {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+  margin-bottom: 10px;
+}
+
+.groupTitle {
+  font-size: 13.5px;
+  font-weight: 600;
+  color: var(--ink);
+}
+
+.groupMeta {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 11.5px;
+  color: var(--ink3);
+}
+
+.groupTable {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 12px;
+}
+
+.groupTable th {
+  text-align: left;
+  font-size: 11px;
+  font-weight: 500;
+  color: var(--ink3);
+  padding: 6px 8px;
+  border-bottom: 1px solid var(--line);
+}
+
+.groupTable td {
+  padding: 8px;
+  border-bottom: 1px solid var(--line);
+  color: var(--ink);
+  font-variant-numeric: tabular-nums;
+}
+
+.groupTable tr:last-child td {
+  border-bottom: 0;
+}
+
+.groupTable tr:hover td {
+  background: var(--hover-bg);
 }
 
 @media (max-width: 900px) {

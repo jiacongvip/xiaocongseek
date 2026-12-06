@@ -183,7 +183,7 @@ import {
   scanMediaCrawlerForRetro,
   type RetroRule,
 } from './retro-review.js'
-import { accountMonitor, accountMonitorCapability, spaceAccountWorks } from './account-monitor.js'
+import { accountMonitor, accountMonitorCapability, mergeSpaceRetroMetrics, spaceAccountWorks, spacePublishedTaskMetrics } from './account-monitor.js'
 import { diagnoseMcEnv, provisionMcEnv, mcVendorRoot } from './mediacrawler-provision.js'
 import { setupStatus, setupFootprint, installAsrModel, getSetupProgressMap, parseInstallOutputLine, updateSetupProgress } from './setup-center.js'
 import {
@@ -7723,9 +7723,11 @@ ${angleGuide}
           res.setHeader('vary', 'Origin')
         }
         let spaceQuery = ''
+        let platformQuery = ''
         try {
           const url = new URL(String(req.url || '/'), `http://${req.headers.host || '127.0.0.1'}`)
           spaceQuery = String(url.searchParams.get('space') || '').trim()
+          platformQuery = String(url.searchParams.get('platform') || '').trim()
         } catch { /* ignore */ }
         const spaceId = isSpaceId(spaceQuery) ? spaceQuery : activeSpaceId
         const space = spaceStore.spaces.find(item => item.id === spaceId) || currentSpace(spaceStore)
@@ -7742,36 +7744,43 @@ ${angleGuide}
         }
         if (method === 'GET') {
           const snapshot = loadRetroReview(spaceId)
+          const platformFilter = platformQuery
           const mcRoot = String(config.mediaCrawlerRoot || '').trim() || defaultMcRoot()
           const scanned = scanMediaCrawlerForRetro(mcRoot)
-          // 主数据 = 本 space 已授权账号自己的作品（本机登录态同步落盘）
+          // 主数据 = 本 space 已授权账号同步的作品 + publish-studio 已成功发布的帖子（绝不拿别人搜索样本冒充自己帖子）
           const owned = spaceAccountWorks(spaceId)
-          const primary = owned.metrics.length > 0 ? owned.metrics : scanned.metrics
+          const published = spacePublishedTaskMetrics(spaceId)
+          const primary = mergeSpaceRetroMetrics(owned.metrics, published)
           const payload = {
             metrics: primary,
             comments: scanned.comments,
             platforms: [...new Set(primary.map(m => m.platform))],
             errors: scanned.errors,
           }
-          const insights = computeRetroInsights(payload)
+          const insights = computeRetroInsights(payload, platformFilter)
+          const sourceMode = owned.metrics.length > 0 ? 'account' : published.length > 0 ? 'published' : 'empty'
           sendJson(res, 200, {
             success: true,
             insights,
+            postNotes: snapshot?.postNotes ?? {},
             dataSource: {
-              mode: owned.metrics.length > 0 ? 'account' : 'sample',
+              mode: sourceMode,
               accounts: owned.accounts,
               accountWorks: owned.metrics.length,
+              publishedPosts: published.length,
               sampleWorks: scanned.metrics.length,
               sampleComments: scanned.comments.length,
               sampleRoot: mcRoot,
               note:
-                owned.metrics.length > 0
-                  ? '主数据是本机已授权账号自己的作品（本机登录态直连，不是第三方接口）；评论热词仍来自 MediaCrawler 搜索样本。'
-                  : '还没有账号作品缓存，当前显示 MediaCrawler 搜索样本；到账号详情点一次「刷新监控」同步后再看。',
+                sourceMode === 'account'
+                  ? `已整合账号同步作品 ${owned.metrics.length} 条与发布中心已发帖子 ${published.length} 条，支持按平台筛选与单帖/跨平台复盘。`
+                  : sourceMode === 'published'
+                    ? `已读取发布中心已发帖子 ${published.length} 条（互动数据待到「账号」页点击「刷新监控」后自动补齐）。`
+                    : '当前公司暂无已发布帖子或账号同步作品；先在「发布」页发一条内容，或到「账号」页同步作品后再复盘。',
             },
             scan: {
               at: Date.now(),
-              source: owned.metrics.length > 0 ? 'account-works' : mcRoot,
+              source: sourceMode,
               works: primary.length,
               comments: scanned.comments.length,
               platforms: payload.platforms,
@@ -7800,15 +7809,17 @@ ${angleGuide}
           const target = isSpaceId(String(body.space || '')) ? String(body.space) : spaceId
           const targetSpace = spaceStore.spaces.find(item => item.id === target) || currentSpace(spaceStore)
           const action = String(body.action || 'refresh').trim()
+          const platformFilter = String(body.platform || '').trim()
           const mcRoot = String(config.mediaCrawlerRoot || '').trim() || defaultMcRoot()
           const scanned = scanMediaCrawlerForRetro(mcRoot)
           const owned = spaceAccountWorks(target)
-          const primary = owned.metrics.length > 0 ? owned.metrics : scanned.metrics
+          const published = spacePublishedTaskMetrics(target)
+          const primary = mergeSpaceRetroMetrics(owned.metrics, published)
           const primaryPlatforms = [...new Set(primary.map((m: any) => m.platform))]
-          const primarySource = owned.metrics.length > 0 ? 'account-works' : mcRoot
+          const primarySource = owned.metrics.length > 0 ? 'account' : published.length > 0 ? 'published' : 'empty'
           const primaryPayload = { metrics: primary, comments: scanned.comments, platforms: primaryPlatforms, errors: scanned.errors }
           if (action === 'refresh') {
-            const insights = computeRetroInsights(primaryPayload)
+            const insights = computeRetroInsights(primaryPayload, platformFilter)
             sendJson(res, 200, {
               success: true,
               insights,
@@ -7824,14 +7835,39 @@ ${angleGuide}
             })
             return
           }
-          if (action === 'learn') {
-            const insights = computeRetroInsights(primaryPayload)
-            // 账号作品模式下评论仍来自搜索样本，不据此生成「回应评论区」规则，避免给出与账号无关的建议
-            const ruleInsights = owned.metrics.length > 0 ? { ...insights, commentWords: [] } : insights
+          if (action === 'save-note') {
+            const postId = String(body.id || '').trim()
+            const text = String(body.text || '').trim().slice(0, 2000)
+            if (!postId) {
+              sendJson(res, 400, { success: false, error: '缺少帖子标识 id' })
+              return
+            }
             const snapshot = loadRetroReview(target) ?? {
               version: 1 as const,
               spaceId: target,
               skills: [] as RetroRule[],
+              postNotes: {},
+              lastScan: { at: 0, source: '', works: 0, comments: 0, platforms: [] as string[], errors: [] as string[] },
+            }
+            const postNotes = { ...(snapshot.postNotes || {}) }
+            if (text) {
+              postNotes[postId] = { text, updatedAt: Date.now() }
+            } else {
+              delete postNotes[postId]
+            }
+            saveRetroReview(target, { ...snapshot, postNotes })
+            sendJson(res, 200, { success: true, postNotes })
+            return
+          }
+          if (action === 'learn') {
+            const insights = computeRetroInsights(primaryPayload, platformFilter)
+            // 自己作品模式下不拿搜索样本评论生成「回应评论区」规则
+            const ruleInsights = { ...insights, commentWords: [] }
+            const snapshot = loadRetroReview(target) ?? {
+              version: 1 as const,
+              spaceId: target,
+              skills: [] as RetroRule[],
+              postNotes: {},
               lastScan: { at: 0, source: '', works: 0, comments: 0, platforms: [] as string[], errors: [] as string[] },
             }
             const fresh = proposeRetroRules(ruleInsights, snapshot.skills)
@@ -7840,6 +7876,7 @@ ${angleGuide}
               version: 1,
               spaceId: target,
               skills,
+              postNotes: snapshot.postNotes || {},
               lastScan: { at: Date.now(), source: primarySource, works: primary.length, comments: scanned.comments.length, platforms: primaryPlatforms, errors: scanned.errors },
             })
             sendJson(res, 200, { success: true, skills, added: fresh.map(r => r.id), capability })
