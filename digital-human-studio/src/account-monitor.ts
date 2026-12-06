@@ -173,7 +173,7 @@ export async function accountMonitor(
   let syncError = ''
   if ((opts.sync === true && !accountWorksFresh(cache, 30_000)) || !cache) {
     try {
-      cache = await syncAccountWorks({ spaceId, bindingId, platform: String(binding?.platform || '') })
+      cache = await syncAccountWorks({ spaceId, bindingId, platform: String(account.platform || '') })
     } catch (e) {
       syncError = e instanceof Error ? e.message : 'unknown'
     }
