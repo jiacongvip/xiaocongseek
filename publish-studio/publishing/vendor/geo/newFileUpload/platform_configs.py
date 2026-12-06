@@ -68,15 +68,26 @@ PLATFORM_CONFIGS = {
             ],
             #封面按钮选择器
             "thumbnail_button": [
-                "//span[contains(text(), '修改封面')]",
-                "//span[contains(text(), '更换封面')]",
-                "//span[contains(text(), '添加封面')]",
-                "//span[contains(text(), '添加')]"
+                'button:has-text("设置封面")',
+                'button:has-text("修改封面")',
+                'button:has-text("更换封面")',
+                'button:has-text("编辑封面")',
+                'div:text-is("设置封面")',
+                'div:text-is("修改封面")',
+                'div:text-is("更换封面")',
+                'div:text-is("编辑封面")',
+                'span:text-is("设置封面")',
+                'span:text-is("修改封面")',
+                'span:text-is("更换封面")',
+                'span:text-is("编辑封面")',
+                'span:text-is("添加封面")',
             ],
             #封面确认按钮选择器
             "thumbnail_finish": [
+                'button:text-is("确定")',
+                'button:text-is("完成")',
+                'button:text-is("确认")',
                 'button:has-text("确定")',
-                'button.cheetah-btn.cheetah-btn-primary.cheetah-btn-solid:has-text("确定")'
             ],
             #定时按钮选择器
             "schedule_button": ["//span[text()='定时发布']", "//span[text()='定时']"],
@@ -98,7 +109,7 @@ PLATFORM_CONFIGS = {
             #是否支持标签
             "tags": True,
             #是否支持封面
-            "thumbnail": False,
+            "thumbnail": True,
             #是否支持地点
             "location": False,
             #是否支持定时发布
@@ -150,8 +161,24 @@ PLATFORM_CONFIGS = {
                 'div.input-editor[contenteditable=""]',
                 'div[role="textbox"][contenteditable="true"]'
             ],
-            "thumbnail_button": ["//span[contains(text(), '添加封面')]"],
-            "thumbnail_finish": ['button.cheetah-btn.cheetah-btn-primary.cheetah-btn-solid:has-text("确定")'],
+            "thumbnail_button": [
+                'button:has-text("更换封面")',
+                'button:has-text("编辑封面")',
+                'button:has-text("设置封面")',
+                'span:text-is("更换封面")',
+                'span:text-is("编辑封面")',
+                'span:text-is("设置封面")',
+                'span:text-is("添加封面")',
+                'div:text-is("更换封面")',
+                'div:text-is("编辑封面")',
+            ],
+            "thumbnail_finish": [
+                'button:text-is("确认")',
+                'button:text-is("确定")',
+                'button:text-is("完成")',
+                'button.weui-desktop-btn_primary:has-text("确认")',
+                'button.weui-desktop-btn_primary:has-text("确定")',
+            ],
             "schedule_button": ['label:has-text("定时")'],
             "date_input": ['input[placeholder="请选择发表时间"]'],
             "time_input": ['input[placeholder="请选择时间"]'],
@@ -169,7 +196,7 @@ PLATFORM_CONFIGS = {
             #是否支持标签
             "tags": True,
             #是否支持封面
-            "thumbnail": False,
+            "thumbnail": True,
             #是否支持地点
             "location": False,
             #是否支持定时发布
@@ -224,8 +251,22 @@ PLATFORM_CONFIGS = {
                 'div[contenteditable="true"][role="textbox"]',
                 'div.ace-line',
             ],
-            "thumbnail_button": ["//span[contains(text(), '添加封面')]", "//span[contains(text(), '选择封面')]"],
-            "thumbnail_finish": ['button.semi-button-content-right:has-text("完成")', 'button:has-text("完成")'],
+            "thumbnail_button": [
+                'div:text-is("选择封面")',
+                'span:text-is("选择封面")',
+                'button:has-text("选择封面")',
+                'div:text-is("更换封面")',
+                'span:text-is("更换封面")',
+                'div:text-is("编辑封面")',
+                'span:text-is("编辑封面")',
+                'span:text-is("添加封面")',
+            ],
+            "thumbnail_finish": [
+                'button:text-is("完成")',
+                'button:text-is("确定")',
+                'button.semi-button-primary:has-text("完成")',
+                'button:has-text("完成")',
+            ],
             "schedule_button": ['button:has-text("定时发布")', 'label:has-text("定时发布")'],
             "date_input": ['.el-input__inner[placeholder="选择日期和时间"]', 'input[placeholder*="日期和时间"]'],
             "time_input": ['.el-input__inner[placeholder="选择日期和时间"]', 'input[placeholder*="日期和时间"]'],
@@ -243,7 +284,7 @@ PLATFORM_CONFIGS = {
             #是否支持标签
             "tags": True,
             #是否支持封面
-            "thumbnail": False,
+            "thumbnail": True,
             #是否支持地点
             "location": False,
             #是否支持定时发布

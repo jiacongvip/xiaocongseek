@@ -6710,10 +6710,281 @@ class BaseFileUploader(object):
 
         return ""
 
+    async def _find_cover_modal_scope(self, page):
+        """查找当前最顶层可见的封面编辑弹窗容器；若未匹配到显式 dialog 则回退到 page。"""
+        modal_selectors = [
+            '[role="dialog"]',
+            '.d-modal',
+            '.semi-modal',
+            '.weui-desktop-dialog',
+            '.ant-modal',
+            '[class*="cover-modal"]',
+            '[class*="coverModal"]',
+            '[class*="cover-dialog"]',
+            '[class*="coverDialog"]',
+        ]
+        for sel in modal_selectors:
+            try:
+                loc = page.locator(sel)
+                count = await loc.count()
+                for idx in range(count - 1, -1, -1):
+                    cand = loc.nth(idx)
+                    if await cand.is_visible():
+                        box = await cand.bounding_box()
+                        if box and box.get("width", 0) >= 200 and box.get("height", 0) >= 150:
+                            return cand, sel
+            except Exception:
+                continue
+        return None, ""
+
+    async def set_custom_video_cover(self, page):
+        """为小红书 / 抖音 / 视频号上传自定义视频封面（thumbnail_path）。失败时记录诊断日志并关闭残留弹窗，不阻断后续发布。"""
+        cover_path = Path(str(self.thumbnail_path or "")).expanduser()
+        if not self.thumbnail_path or not cover_path.is_file():
+            self.logger.info(f"{self.platform_name} 未提供有效封面文件，跳过自定义封面设置")
+            return False
+
+        self.logger.info(f"{self.platform_name} 开始设置自定义视频封面: {cover_path}")
+        if self.is_xiaohongshu_platform():
+            await self.dismiss_xiaohongshu_popovers(page)
+        elif self.is_douyin_platform():
+            await self.dismiss_douyin_popovers(page)
+
+        try:
+            # 1. 查找并点击「设置封面 / 选择封面 / 更换封面 / 编辑封面」入口
+            trigger = None
+            for sel in (self.thumbnail_button_selectors or []):
+                try:
+                    loc = page.locator(sel)
+                    count = await loc.count()
+                    for idx in range(count):
+                        cand = loc.nth(idx)
+                        if not await cand.is_visible():
+                            continue
+                        txt = re.sub(r"\s+", "", await cand.inner_text() or "")
+                        if any(skip in txt for skip in ("一键生成", "示例", "PK", "AI", "智能")):
+                            continue
+                        trigger = cand
+                        self.logger.info(f"{self.platform_name} 找到封面入口按钮: {sel} (text={txt})")
+                        break
+                    if trigger:
+                        break
+                except Exception:
+                    continue
+
+            # 视频号等平台封面操作按钮有时需悬停封面卡片才显现，尝试悬停封面预览区再找一次
+            if trigger is None and self.platform_name == "tencent":
+                for hover_sel in ('.video-cover', '.cover-wrap', '[class*="cover-preview"]', '[class*="cover-img"]'):
+                    try:
+                        hloc = page.locator(hover_sel).first
+                        if await hloc.count() > 0 and await hloc.is_visible():
+                            await hloc.hover()
+                            await page.wait_for_timeout(400)
+                            break
+                    except Exception:
+                        continue
+                for sel in (self.thumbnail_button_selectors or []):
+                    try:
+                        loc = page.locator(sel).first
+                        if await loc.count() > 0 and await loc.is_visible():
+                            trigger = loc
+                            self.logger.info(f"{self.platform_name} 悬停后找到封面入口按钮: {sel}")
+                            break
+                    except Exception:
+                        continue
+
+            if trigger is None:
+                self.logger.warning(f"{self.platform_name} 未找到可见的封面入口按钮，跳过自定义封面设置")
+                return False
+
+            try:
+                await trigger.scroll_into_view_if_needed()
+            except Exception:
+                pass
+            await trigger.click(force=True)
+            await page.wait_for_timeout(1200)
+
+            modal, modal_sel = await self._find_cover_modal_scope(page)
+            scope = modal if modal is not None else page
+            self.logger.info(f"{self.platform_name} 封面弹层定位: {modal_sel or 'page(fallback)'}")
+
+            # 2. 若弹层内有「上传封面 / 本地上传」Tab，先切换到上传 Tab
+            tab_labels = ("上传封面", "本地上传", "从本地上传", "上传图片", "自定义封面", "本地图片")
+            for label in tab_labels:
+                switched = False
+                for tsel in (
+                    f'button:text-is("{label}")',
+                    f'[role="tab"]:has-text("{label}")',
+                    f'div:text-is("{label}")',
+                    f'span:text-is("{label}")',
+                ):
+                    try:
+                        tloc = scope.locator(tsel)
+                        tcount = await tloc.count()
+                        for tidx in range(tcount):
+                            tcand = tloc.nth(tidx)
+                            if not await tcand.is_visible():
+                                continue
+                            await tcand.click(force=True)
+                            self.logger.info(f"{self.platform_name} 已切换封面上传页签: {label}")
+                            await page.wait_for_timeout(800)
+                            switched = True
+                            break
+                        if switched:
+                            break
+                    except Exception:
+                        continue
+                if switched:
+                    break
+
+            # 重新获取可能更新后的最顶层弹层
+            modal2, modal2_sel = await self._find_cover_modal_scope(page)
+            if modal2 is not None:
+                modal, modal_sel, scope = modal2, modal2_sel, modal2
+
+            # 3. 注入自定义封面图片（严格限定图片 input，绝不触碰视频 upload-input）
+            uploaded = False
+            candidate_scopes = [modal, page] if modal is not None else [page]
+            for cscope in candidate_scopes:
+                for isel in ('input[type="file"][accept*="image"]', 'input[type="file"]'):
+                    try:
+                        iloc = cscope.locator(isel)
+                        icount = await iloc.count()
+                        for iidx in range(icount - 1, -1, -1):
+                            icand = iloc.nth(iidx)
+                            accept = (await icand.get_attribute("accept") or "").lower()
+                            cls = (await icand.get_attribute("class") or "").lower()
+                            if "video" in accept and "image" not in accept:
+                                continue
+                            if "upload-input" in cls and "image" not in accept:
+                                continue
+                            await icand.set_input_files(str(cover_path))
+                            uploaded = True
+                            self.logger.info(f"{self.platform_name} 已通过文件输入框({isel}, accept={accept!r})注入封面: {cover_path.name}")
+                            break
+                        if uploaded:
+                            break
+                    except Exception as e:
+                        self.logger.warning(f"{self.platform_name} 封面输入框({isel})注入失败: {e}")
+                if uploaded:
+                    break
+
+            # 若页面未直接挂载 input[type=file]，尝试点击上传区域走系统文件选择器
+            if not uploaded:
+                for up_label in ("点击上传", "上传图片", "上传封面", "选择图片", "本地上传", "重新上传"):
+                    try:
+                        uloc = scope.locator(f'button:has-text("{up_label}"), div:text-is("{up_label}"), span:text-is("{up_label}")').last
+                        if await uloc.count() > 0 and await uloc.is_visible():
+                            async with page.expect_file_chooser(timeout=6000) as fc_info:
+                                await uloc.click(force=True)
+                            fc = await fc_info.value
+                            await fc.set_files(str(cover_path))
+                            uploaded = True
+                            self.logger.info(f"{self.platform_name} 已通过文件选择器({up_label})注入封面: {cover_path.name}")
+                            break
+                    except Exception:
+                        continue
+
+            if not uploaded:
+                self.logger.warning(f"{self.platform_name} 未找到封面图片上传控件，关闭弹层继续发布")
+                try:
+                    await page.keyboard.press("Escape")
+                except Exception:
+                    pass
+                return False
+
+            # 等待封面上传与裁剪预览渲染
+            await page.wait_for_timeout(2200)
+
+            # 4. 点击弹层确认按钮（兼容两步裁剪：下一步 -> 确定/确认/完成）
+            confirm_texts = ("下一步", "确定", "确认", "完成", "保存", "应用")
+            confirmed = False
+            for step_round in range(2):
+                cur_modal, _ = await self._find_cover_modal_scope(page)
+                if cur_modal is None and step_round > 0:
+                    break
+                cscope = cur_modal if cur_modal is not None else page
+                clicked_btn = False
+                for ctext in confirm_texts:
+                    for csel in (
+                        f'button:text-is("{ctext}")',
+                        f'[role="button"]:text-is("{ctext}")',
+                        f'.d-button:has-text("{ctext}")',
+                        f'button:has-text("{ctext}")',
+                    ):
+                        try:
+                            cloc = cscope.locator(csel)
+                            ccount = await cloc.count()
+                            for cidx in range(ccount - 1, -1, -1):
+                                ccand = cloc.nth(cidx)
+                                if not await ccand.is_visible():
+                                    continue
+                                raw_txt = re.sub(r"\s+", "", await ccand.inner_text() or "")
+                                if len(raw_txt) > 6 or any(bad in raw_txt for bad in ("取消", "重置", "返回", "删除")):
+                                    continue
+                                # 若按钮因封面上传中暂时禁用，最多等 8 秒
+                                for _ in range(8):
+                                    dis = await ccand.evaluate(
+                                        "el => Boolean(el.disabled || el.getAttribute('disabled') !== null || el.getAttribute('aria-disabled') === 'true' || String(el.className || '').includes('disabled'))"
+                                    )
+                                    if not dis:
+                                        break
+                                    await page.wait_for_timeout(1000)
+                                await ccand.click(force=True)
+                                self.logger.info(f"{self.platform_name} 已点击封面确认按钮(第{step_round + 1}步): {raw_txt}")
+                                clicked_btn = True
+                                if ctext != "下一步":
+                                    confirmed = True
+                                await page.wait_for_timeout(1500)
+                                break
+                            if clicked_btn:
+                                break
+                        except Exception:
+                            continue
+                    if clicked_btn:
+                        break
+                if not clicked_btn:
+                    break
+
+            # 等待弹层关闭；若仍残留则按 Escape 兜底避免遮挡底部「发布」按钮
+            for _ in range(4):
+                still_modal, _ = await self._find_cover_modal_scope(page)
+                if still_modal is None:
+                    break
+                await page.wait_for_timeout(500)
+            still_modal, _ = await self._find_cover_modal_scope(page)
+            if still_modal is not None:
+                self.logger.warning(f"{self.platform_name} 封面弹层仍未完全关闭，发送 Escape 收起")
+                try:
+                    await page.keyboard.press("Escape")
+                    await page.wait_for_timeout(400)
+                except Exception:
+                    pass
+
+            if confirmed:
+                self.logger.info(f"{self.platform_name} 自定义视频封面设置完成")
+            else:
+                self.logger.warning(f"{self.platform_name} 封面已上传但未确认点击完成按钮，请检查页面封面状态")
+            return confirmed
+        except Exception as e:
+            self.logger.warning(f"{self.platform_name} 设置自定义视频封面异常，已跳过以免影响发布: {e}")
+            try:
+                await page.keyboard.press("Escape")
+                await page.wait_for_timeout(300)
+            except Exception:
+                pass
+            return False
+
     async def set_thumbnail(self, page):
         """
         设置视频封面
         """
+        if self.file_type == 2 and (
+            self.is_xiaohongshu_platform() or self.is_douyin_platform() or self.platform_name == "tencent"
+        ):
+            await self.set_custom_video_cover(page)
+            return
+
         if self.platform_name == "baijiahao" and not self.thumbnail_path:
             for attempt in range(3):
                 missing_cover_buttons = page.locator('.form-cover [data-testid="select-cover"]')
@@ -6738,17 +7009,27 @@ class BaseFileUploader(object):
             self.logger.warning("百家号封面补齐达到最大尝试次数，继续后续流程")
             return
 
+        upload_selectors = getattr(self, "thumbnail_upload_selectors", None) or ['input[type="file"][accept*="image"]']
+        close_selectors = getattr(self, "thumbnail_close_selectors", None) or []
         if self.thumbnail_path:
-            self.logger.info(f"  [-] 将点击封面选择按钮: {await self.find_button(self.thumbnail_button_selectors).text_content()}")
-            await self.find_button(self.thumbnail_button_selectors).click()
-            self.logger.info(f"  [-] 将点击封面上传按钮: {await self.find_button(self.thumbnail_upload_selectors).text_content()}")
-            await self.find_button(self.thumbnail_upload_selectors).set_input_files(self.thumbnail_path)
-            await page.wait_for_timeout(2000)  # 等待2秒
-            self.logger.info(f"  [-] 将点击封面确认按钮: {await self.find_button(self.thumbnail_finish_selectors).text_content()}")
-            await self.find_button(self.thumbnail_finish_selectors).click()
-            self.logger.info(f"  [-] 将点击封面关闭按钮: {await self.find_button(self.thumbnail_close_selectors).text_content()}")
-            await self.find_button(self.thumbnail_close_selectors).click()
-            await page.wait_for_timeout(2000)  # 等待2秒
+            btn = await self.find_button(self.thumbnail_button_selectors)
+            if not btn:
+                self.logger.warning(f"{self.platform_name} 未找到封面按钮，跳过设置封面")
+                return
+            await btn.click()
+            await page.wait_for_timeout(1000)
+            up = await self.find_file_input(upload_selectors)
+            if up:
+                await up.set_input_files(self.thumbnail_path)
+                await page.wait_for_timeout(2000)
+            fin = await self.find_button(self.thumbnail_finish_selectors)
+            if fin:
+                await fin.click()
+            if close_selectors:
+                cls_btn = await self.find_button(close_selectors)
+                if cls_btn:
+                    await cls_btn.click()
+            await page.wait_for_timeout(2000)
         else:
             self.logger.info("  [-] 将点击封面选择按钮")
             thumbnail_button = await self.find_button(self.thumbnail_button_selectors)
@@ -6756,7 +7037,7 @@ class BaseFileUploader(object):
                 await thumbnail_button.click()
             await page.wait_for_timeout(2000)  # 等待2秒
             self.logger.info("  [-] 将点击封面确认按钮")
-            thumbnail_finish =await self.find_button(self.thumbnail_finish_selectors)
+            thumbnail_finish = await self.find_button(self.thumbnail_finish_selectors)
             if thumbnail_finish:
                 await thumbnail_finish.click()
             await page.wait_for_timeout(2000)  # 等待2秒
