@@ -7,7 +7,7 @@ import { isInsideDir, isSpaceId, spaceRoot } from './paths.js'
 import { resolveRuntimePython, spawnRuntimeEnv } from './runtime.js'
 import { assertPublishAllowed } from './auth.js'
 import { assertQuotaAvailable, recordAttempt } from './quota.js'
-import { resolveCredentialPath } from './accounts.js'
+import { patchAccountBinding, resolveCredentialPath } from './accounts.js'
 
 export type TaskState = 'unconfirmed' | 'queued' | 'running' | 'accepted' | 'unknown' | 'failed' | 'cancelled'
 type Snapshot = {
@@ -197,6 +197,13 @@ async function dispatch(space: string, taskIn: Task, opts?: { dryRun?: boolean; 
       } else if ((result as any).adapterFailed || (result.success === false && result.error)) {
         // 已确认没发出去：落 failed 并给出中文原因，绝不再报「待核对」
         task.state = 'failed'; task.receipt = result; task.events.push({ at: finished, code: 'executor-failed' })
+        const errText = String((result as any)?.error || '')
+        if (/登录状态已失效|登录已失效|重新授权|需要登录|扫码登录|cookie.*(?:失效|过期)/i.test(errText)) {
+          try {
+            patchAccountBinding(space, task.snapshot.bindingId, { status: 'expired', lastCheckedAt: finished })
+            task.events.push({ at: finished, code: 'account-marked-expired' })
+          } catch {}
+        }
       } else if (result.uncertain || result.executed) {
         task.state = 'unknown'; task.receipt = result; task.events.push({ at: finished, code: 'executor-finished-unverified' })
       } else if (result.success === false) {

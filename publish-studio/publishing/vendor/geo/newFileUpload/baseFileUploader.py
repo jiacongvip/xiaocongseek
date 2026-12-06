@@ -503,6 +503,7 @@ class BaseFileUploader(object):
             target_url = self.get_target_url()
             await page.goto(target_url, wait_until='domcontentloaded', timeout=self.page_load_timeout)
             await asyncio.sleep(2)
+            await self.ensure_page_logged_in(page, context, target_url)
             if self.is_wechat_official_platform():
                 await self.prepare_wechat_official_article_page(page)
             if self.platform_name == "tencent":
@@ -2125,6 +2126,84 @@ class BaseFileUploader(object):
         self.logger.warning("等待人工验证超时，本次未发出")
         return False
 
+    async def is_login_required_page(self, page):
+        """判断当前页面是否已跳转登录页或出现登录失效拦截（适配小红书/抖音/视频号/X等）。"""
+        try:
+            url = (page.url or "").lower()
+        except Exception:
+            url = ""
+        if any(tok in url for tok in ("/login", "/sign_in", "/signin", "passport.", "i/flow/login", "account/login")):
+            return True
+        try:
+            has_upload = await page.locator('input[type="file"], [contenteditable="true"], [data-testid="tweetTextarea_0"]').count() > 0
+        except Exception:
+            has_upload = False
+        if has_upload:
+            return False
+        try:
+            text = await page.inner_text("body")
+        except Exception:
+            text = ""
+        if not text:
+            return False
+        login_phrases = (
+            "扫码登录", "短信登录", "手机号登录", "验证码登录", "小红书账号登录",
+            "登录已失效", "登录状态已失效", "请重新登录", "登录后继续", "请先登录",
+            "使用微信扫一扫", "APP扫码登录", "密码登录",
+        )
+        return any(k in text for k in login_phrases)
+
+    async def ensure_page_logged_in(self, page, context, target_url):
+        """进入发布页后立即检测登录态是否已失效。
+
+        - 可视化浏览器模式：提示用户直接扫码登录，登录成功后自动回写最新 Cookie 并跳回发布页继续发送；
+        - 无头模式或等待超时/关闭窗口：明确抛出「账号登录状态已失效」，不再误报「未找到上传按钮」。
+        """
+        if not await self.is_login_required_page(page):
+            return
+        expired_msg = "账号登录状态已失效：请到「平台账号」重新授权该账号后再发"
+        if self.headless:
+            self.last_publish_error = expired_msg
+            self.logger.error(f"{self.platform_name} 检测到登录态已失效（无头模式无法扫码）：{page.url}")
+            raise Exception(expired_msg)
+
+        timeout = int(os.environ.get("PUBLISH_STUDIO_HUMAN_WAIT", "180"))
+        self.logger.warning(f"{self.platform_name} 检测到登录状态已失效（当前页：{page.url}），请在弹出的浏览器里扫码重新登录，最长等待 {timeout} 秒，完成后会自动保存登录态并继续发布")
+        self.report_progress(f"{self.platform_name}：账号登录已过期，请在浏览器窗口中扫码登录", "warning")
+        deadline = time.monotonic() + timeout
+        while time.monotonic() < deadline:
+            await asyncio.sleep(2)
+            try:
+                if page.is_closed():
+                    self.last_publish_error = expired_msg
+                    raise Exception(expired_msg)
+                if not await self.is_login_required_page(page):
+                    await asyncio.sleep(2)
+                    # 重新登录成功后立刻落盘最新 storage_state
+                    account_path = Path(self.account_file)
+                    if account_path.is_file() and context is not None:
+                        try:
+                            await context.storage_state(path=f"{self.account_file}")
+                            self.logger.info(f"{self.platform_name} 重新登录成功，已自动更新本地登录态")
+                        except Exception as e:
+                            self.logger.warning(f"{self.platform_name} 保存新登录态失败: {e}")
+                    # 如果登录后停留在首页而非发布页，自动跳回目标发布页
+                    cur = (page.url or "").lower()
+                    if target_url and target_url.split("?")[0].lower() not in cur:
+                        try:
+                            await page.goto(target_url, wait_until='domcontentloaded', timeout=self.page_load_timeout)
+                            await asyncio.sleep(2)
+                        except Exception:
+                            pass
+                    return
+            except Exception as e:
+                if self.is_page_or_context_closed_error(e) or str(e) == expired_msg:
+                    self.last_publish_error = expired_msg
+                    raise Exception(expired_msg)
+        self.last_publish_error = expired_msg
+        self.logger.error(f"{self.platform_name} 等待重新登录超时：{expired_msg}")
+        raise Exception(expired_msg)
+
     async def detect_common_blocker(self, page):
         """识别平台拦截页/弹窗，返回客户能看懂的原因；没有拦截返回 None。
 
@@ -2527,6 +2606,10 @@ class BaseFileUploader(object):
                     await file_input_button.set_input_files(upload_payload)
                     self.logger.info(f"通过兜底文件输入框上传文件: {self.get_file_log_path()}")
                     return True
+                if await self.is_login_required_page(page):
+                    expired_msg = "账号登录状态已失效：请到「平台账号」重新授权该账号后再发"
+                    self.last_publish_error = expired_msg
+                    raise Exception(expired_msg)
                 raise Exception("未找到上传图文/视频按钮")
             self.logger.info("  [-] 将点击上传图文/视频按钮")
             await upload_button.wait_for(state='visible', timeout=self.button_visible_timeout)
