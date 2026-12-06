@@ -6198,107 +6198,162 @@ class BaseFileUploader(object):
 
     async def _log_xiaohongshu_publish_candidates(self, page):
         try:
-            rows = await page.evaluate(r"""() => {
-              const items = [];
-              for (const el of document.querySelectorAll('button, [role="button"], .d-button, div, span')) {
-                const t = (el.innerText || el.textContent || '').replace(/\s+/g, '');
-                if (t !== '发布' && t !== '发布笔记') continue;
-                const r = el.getBoundingClientRect();
-                if (r.width < 10 || r.height < 10) continue;
-                const st = window.getComputedStyle(el);
-                items.push({
-                  tag: el.tagName,
-                  cls: String(el.className || '').slice(0, 80),
-                  text: t,
-                  disabled: Boolean(el.disabled || el.getAttribute('disabled') !== null || el.getAttribute('aria-disabled') === 'true' || String(el.className || '').includes('disabled')),
-                  bg: st.backgroundColor,
-                  x: Math.round(r.x), y: Math.round(r.y), w: Math.round(r.width), h: Math.round(r.height),
-                });
-                if (items.length >= 15) break;
-              }
-              return items;
-            }""")
-            self.logger.info(f"小红书发布按钮候选元素: {rows}")
+            all_rows = []
+            frames = [page.main_frame] + [f for f in page.frames if f != page.main_frame]
+            for f_idx, frame in enumerate(frames):
+                try:
+                    rows = await frame.evaluate(r"""() => {
+                      const items = [];
+                      const walk = (root) => {
+                        for (const el of root.querySelectorAll('*')) {
+                          if (el.shadowRoot) walk(el.shadowRoot);
+                          const tag = el.tagName;
+                          if (!tag || ['SCRIPT', 'STYLE', 'SVG', 'PATH', 'META', 'LINK', 'HEAD', 'HTML', 'BODY'].includes(tag)) continue;
+                          const raw = el.tagName === 'INPUT' ? (el.value || '') : (el.innerText || el.textContent || '');
+                          const t = raw.replace(/[\u200b-\u200f\ufeff\s]+/g, '');
+                          if (!t || t.length > 16) continue;
+                          if (!t.includes('发布') && !t.includes('暂存') && !t.includes('提交')) continue;
+                          const r = el.getBoundingClientRect();
+                          if (r.width < 10 || r.height < 10) continue;
+                          const st = window.getComputedStyle(el);
+                          if (st.display === 'none' || st.visibility === 'hidden' || Number(st.opacity) === 0) continue;
+                          items.push({
+                            tag,
+                            cls: String(el.className || '').slice(0, 80),
+                            text: t,
+                            disabled: Boolean(el.disabled || el.getAttribute('disabled') !== null || el.getAttribute('aria-disabled') === 'true' || String(el.className || '').includes('disabled')),
+                            bg: st.backgroundColor,
+                            x: Math.round(r.x), y: Math.round(r.y), w: Math.round(r.width), h: Math.round(r.height),
+                          });
+                          if (items.length >= 25) return;
+                        }
+                      };
+                      walk(document);
+                      return items;
+                    }""")
+                    if rows:
+                        all_rows.append({"frame": f_idx, "url": (frame.url or "")[:120], "items": rows})
+                except Exception:
+                    continue
+            self.logger.info(f"小红书发布按钮候选元素(frames={len(frames)}): {all_rows}")
         except Exception as e:
             self.logger.warning(f"扫描小红书发布按钮候选失败: {e}")
 
     async def _find_xiaohongshu_publish_by_dom(self, page):
-        try:
-            handle = await page.evaluate_handle(r"""() => {
-              const isVis = (el) => {
-                if (!el) return false;
-                const r = el.getBoundingClientRect();
-                if (r.width < 20 || r.height < 16) return false;
-                const s = window.getComputedStyle(el);
-                return s.display !== 'none' && s.visibility !== 'hidden' && Number(s.opacity) !== 0;
-              };
-              const hits = [];
-              const walk = (root) => {
-                for (const el of root.querySelectorAll('button, [role="button"], .d-button, div, span')) {
-                  if (!isVis(el)) continue;
-                  const t = (el.innerText || el.textContent || '').replace(/\s+/g, '');
-                  if (t !== '发布') continue;
-                  const target = el.closest('button, [role="button"], .d-button') || el;
-                  if (!isVis(target)) continue;
-                  const r = target.getBoundingClientRect();
-                  if (r.x < 200 && r.y < 220) continue;
-                  if (!hits.includes(target)) hits.push(target);
-                }
-                for (const el of root.querySelectorAll('*')) {
-                  if (el.shadowRoot) walk(el.shadowRoot);
-                }
-              };
-              walk(document);
-              hits.sort((a, b) => {
-                const ra = a.getBoundingClientRect();
-                const rb = b.getBoundingClientRect();
-                const aBtn = a.tagName === 'BUTTON' || String(a.className || '').includes('publish') || String(a.className || '').includes('d-button') ? 1 : 0;
-                const bBtn = b.tagName === 'BUTTON' || String(b.className || '').includes('publish') || String(b.className || '').includes('d-button') ? 1 : 0;
-                if (aBtn !== bBtn) return bBtn - aBtn;
-                return rb.y - ra.y;
-              });
-              return hits[0] || null;
-            }""")
-            elem = handle.as_element()
-            if elem:
-                self.logger.info("通过 DOM 扫描找到小红书底部发布按钮")
-                return elem
-        except Exception as e:
-            self.logger.warning(f"小红书发布按钮 DOM 扫描失败: {e}")
+        frames = [page.main_frame] + [f for f in page.frames if f != page.main_frame]
+        for f_idx, frame in enumerate(frames):
+            try:
+                handle = await frame.evaluate_handle(r"""() => {
+                  const isVis = (el) => {
+                    if (!el) return false;
+                    const r = el.getBoundingClientRect();
+                    if (r.width < 20 || r.height < 16) return false;
+                    const s = window.getComputedStyle(el);
+                    return s.display !== 'none' && s.visibility !== 'hidden' && Number(s.opacity) !== 0;
+                  };
+                  const norm = (el) => {
+                    const raw = el.tagName === 'INPUT' ? (el.value || '') : (el.innerText || el.textContent || '');
+                    return raw.replace(/[\u200b-\u200f\ufeff\s]+/g, '');
+                  };
+                  const isSidebar = (el) => {
+                    const r = el.getBoundingClientRect();
+                    if (r.x < 220 && r.y < 240) return true;
+                    return Boolean(el.closest('.publish-video, nav, [class*="sidebar"], [class*="side-bar"], [class*="left-menu"]'));
+                  };
+                  const exactTexts = new Set(['发布', '发布视频', '立即发布', '发布笔记', '确认发布']);
+                  const hits = [];
+                  const draftBtns = [];
+                  const walk = (root) => {
+                    for (const el of root.querySelectorAll('*')) {
+                      if (el.shadowRoot) walk(el.shadowRoot);
+                      if (!isVis(el)) continue;
+                      const t = norm(el);
+                      if (!t || t.length > 12) continue;
+                      if (t === '暂存离开' || t === '存草稿') {
+                        const dTarget = el.closest('button, [role="button"], .d-button, a, div') || el;
+                        if (!isSidebar(dTarget) && !draftBtns.includes(dTarget)) draftBtns.push(dTarget);
+                      }
+                      if (!exactTexts.has(t)) continue;
+                      const target = el.closest('button, [role="button"], .d-button, a') || el;
+                      if (!isVis(target) || isSidebar(target)) continue;
+                      if (!hits.includes(target)) hits.push(target);
+                    }
+                  };
+                  walk(document);
+                  // 结构锚点兜底：若找到底部「暂存离开」，取同一操作栏右侧的红色主按钮
+                  if (hits.length === 0 && draftBtns.length > 0) {
+                    for (const dBtn of draftBtns) {
+                      const dr = dBtn.getBoundingClientRect();
+                      const parent = dBtn.parentElement;
+                      if (!parent) continue;
+                      for (const sib of parent.querySelectorAll('button, [role="button"], .d-button, a, div')) {
+                        if (sib === dBtn || sib.contains(dBtn) || dBtn.contains(sib) || !isVis(sib) || isSidebar(sib)) continue;
+                        const sr = sib.getBoundingClientRect();
+                        if (sr.x > dr.x && Math.abs(sr.y - dr.y) < 30 && sr.width >= 40 && sr.width <= 260) {
+                          hits.push(sib);
+                        }
+                      }
+                    }
+                  }
+                  const isRedBg = (el) => {
+                    const bg = window.getComputedStyle(el).backgroundColor || '';
+                    const m = bg.match(/rgba?\((\d+),\s*(\d+),\s*(\d+)/);
+                    return Boolean(m && Number(m[1]) >= 200 && Number(m[2]) <= 90 && Number(m[3]) <= 110);
+                  };
+                  hits.sort((a, b) => {
+                    const aRed = isRedBg(a) ? 1 : 0;
+                    const bRed = isRedBg(b) ? 1 : 0;
+                    if (aRed !== bRed) return bRed - aRed;
+                    const aBtn = a.tagName === 'BUTTON' || String(a.className || '').includes('publish') || String(a.className || '').includes('d-button') ? 1 : 0;
+                    const bBtn = b.tagName === 'BUTTON' || String(b.className || '').includes('publish') || String(b.className || '').includes('d-button') ? 1 : 0;
+                    if (aBtn !== bBtn) return bBtn - aBtn;
+                    return b.getBoundingClientRect().y - a.getBoundingClientRect().y;
+                  });
+                  return hits[0] || null;
+                }""")
+                elem = handle.as_element()
+                if elem:
+                    self.logger.info(f"通过 DOM 扫描找到小红书底部发布按钮 (frame={f_idx})")
+                    return elem
+            except Exception as e:
+                self.logger.warning(f"小红书发布按钮 DOM 扫描失败(frame={f_idx}): {e}")
         return None
 
     async def get_xiaohongshu_publish_button(self, page):
-        """定位小红书发布页底部红色「发布」按钮，先关闭可能展开的话题浮层并排除左侧「发布笔记」。"""
+        """定位小红书发布页底部红色「发布」按钮，关闭话题浮层、滚到底部、跨 frame/Shadow DOM 扫描并排除左侧「发布笔记」。"""
         try:
             await page.keyboard.press("Escape")
-            await page.evaluate("() => { if (document.activeElement && document.activeElement.blur) document.activeElement.blur(); }")
-            await page.wait_for_timeout(300)
+            await page.evaluate("() => { if (document.activeElement && document.activeElement.blur) document.activeElement.blur(); window.scrollTo(0, document.body.scrollHeight); }")
+            await page.wait_for_timeout(400)
         except Exception:
             pass
-        for sel in self.publish_button_selectors:
-            try:
-                loc = page.locator(sel)
-                count = await loc.count()
-                for idx in range(count - 1, -1, -1):
-                    cand = loc.nth(idx)
-                    if not await cand.is_visible():
-                        continue
-                    txt = "".join((await cand.inner_text() or "").split())
-                    if txt != "发布":
-                        continue
-                    box = await cand.bounding_box()
-                    if box and box.get("x", 0) < 200 and box.get("y", 0) < 220:
-                        # 左侧导航栏「发布笔记」区域，跳过
-                        continue
-                    self.logger.info(f"找到小红书底部发布按钮: {sel} (idx={idx}, box={box})")
-                    return cand
-            except Exception:
-                continue
+        valid_texts = {"发布", "发布视频", "立即发布", "发布笔记", "确认发布"}
+        frames = [page.main_frame] + [f for f in page.frames if f != page.main_frame]
+        for frame in frames:
+            for sel in self.publish_button_selectors:
+                try:
+                    loc = frame.locator(sel)
+                    count = await loc.count()
+                    for idx in range(count - 1, -1, -1):
+                        cand = loc.nth(idx)
+                        if not await cand.is_visible():
+                            continue
+                        txt = re.sub(r"[\u200b-\u200f\ufeff\s]+", "", await cand.inner_text() or "")
+                        if txt not in valid_texts:
+                            continue
+                        box = await cand.bounding_box()
+                        if box and box.get("x", 0) < 220 and box.get("y", 0) < 240:
+                            # 左侧导航栏「发布笔记」区域，跳过
+                            continue
+                        self.logger.info(f"找到小红书底部发布按钮: {sel} (idx={idx}, text={txt}, box={box})")
+                        return cand
+                except Exception:
+                    continue
         dom_btn = await self._find_xiaohongshu_publish_by_dom(page)
         if dom_btn:
             return dom_btn
         await self._log_xiaohongshu_publish_candidates(page)
-        return await self.find_button(self.publish_button_selectors)
+        return None
 
     async def click_xiaohongshu_publish_button(self, page, publish_button):
         """可靠点击小红书底部「发布」按钮：等待解除禁用、滚动可见、常规点击失败后自动兜底强制与 DOM 点击。"""
