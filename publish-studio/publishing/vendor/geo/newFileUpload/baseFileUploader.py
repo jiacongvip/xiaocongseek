@@ -3062,23 +3062,27 @@ class BaseFileUploader(object):
                     started_at = time.time()
                     while True:
                         elapsed = time.time() - started_at
+                        await self.dismiss_xiaohongshu_popovers(page)
                         body_text = " ".join((await page.locator('body').inner_text()).replace("\xa0", " ").split())
                         if any(k in body_text for k in ("上传失败", "格式不支持", "视频过大")):
                             self.last_publish_error = "小红书提示视频上传失败或格式不支持"
                             return False
                         uploading = any(k in body_text for k in ("上传中", "正在上传", "转码中", "视频解析中", "上传进度"))
                         has_reupload = any(k in body_text for k in ("重新上传", "更换视频", "检测为高清视频"))
+                        if not uploading and has_reupload:
+                            await self.dismiss_xiaohongshu_popovers(page)
+                            self.logger.info(f"小红书视频上传完成（耗时 {elapsed:.0f}s，reupload=True）")
+                            break
                         title_ready = await self.find_button(self.editor_button_locators) is not None
-                        pub_btn = await self.find_button(self.publish_button_selectors)
-                        pub_ready = pub_btn is not None and (await pub_btn.get_attribute("disabled") is None)
-                        if not uploading and (has_reupload or (title_ready and pub_ready)):
-                            self.logger.info(f"小红书视频上传完成（耗时 {elapsed:.0f}s，reupload={has_reupload}, title={title_ready}, pub={pub_ready}）")
+                        if not uploading and title_ready and elapsed >= 6:
+                            await self.dismiss_xiaohongshu_popovers(page)
+                            self.logger.info(f"小红书视频上传完成（耗时 {elapsed:.0f}s，title=True）")
                             break
                         if elapsed > 300:
                             self.last_publish_error = "小红书视频上传超时（超过 5 分钟），已停止未发布"
                             return False
                         if int(elapsed) % 10 < 2:
-                            self.logger.info(f"小红书视频上传中({elapsed:.0f}s): uploading={uploading}, reupload={has_reupload}, title={title_ready}, pub={pub_ready}")
+                            self.logger.info(f"小红书视频上传中({elapsed:.0f}s): uploading={uploading}, reupload={has_reupload}, title={title_ready}")
                         await asyncio.sleep(self.check_interval)
                     break
                 else:
@@ -3434,6 +3438,8 @@ class BaseFileUploader(object):
                 await self.dismiss_csdn_tip(page)
             if self.is_douyin_platform():
                 await self.dismiss_douyin_popovers(page)
+            if self.is_xiaohongshu_platform():
+                await self.dismiss_xiaohongshu_popovers(page)
 
             body_text = self.text
             title_filled = False
@@ -6319,8 +6325,30 @@ class BaseFileUploader(object):
                 self.logger.warning(f"小红书发布按钮 DOM 扫描失败(frame={f_idx}): {e}")
         return None
 
+    async def dismiss_xiaohongshu_popovers(self, page):
+        """关闭小红书发布页上的新手引导浮层（如「视频可以PK封面啦，快来试试吧 / 我知道了」等）。"""
+        for sel in (
+            'button:text-is("我知道了")',
+            'button:text-is("知道了")',
+            'button:has-text("我知道了")',
+            'div:text-is("我知道了")',
+            'span:text-is("我知道了")',
+        ):
+            try:
+                loc = page.locator(sel)
+                count = await loc.count()
+                for idx in range(min(count, 4)):
+                    btn = loc.nth(idx)
+                    if await btn.is_visible():
+                        await btn.click(force=True)
+                        await page.wait_for_timeout(300)
+                        self.logger.info(f"小红书已关闭引导浮层: {sel}")
+            except Exception:
+                continue
+
     async def get_xiaohongshu_publish_button(self, page):
-        """定位小红书发布页底部红色「发布」按钮，关闭话题浮层、滚到底部、跨 frame/Shadow DOM 扫描并排除左侧「发布笔记」。"""
+        """定位小红书发布页底部红色「发布」按钮，关闭引导与话题浮层、滚到底部、跨 frame/Shadow DOM 扫描并排除左侧「发布笔记」。"""
+        await self.dismiss_xiaohongshu_popovers(page)
         try:
             await page.keyboard.press("Escape")
             await page.evaluate("() => { if (document.activeElement && document.activeElement.blur) document.activeElement.blur(); window.scrollTo(0, document.body.scrollHeight); }")
