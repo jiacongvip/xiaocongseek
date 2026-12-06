@@ -31,12 +31,29 @@ export type AccountWorkRecord = {
 export type AccountWorksCache = {
   bindingId: string
   spaceId: string
+  platform?: string
   fetchedAt: number
   nickname: string
   authorSecUid: string
   total: number
   records: AccountWorkRecord[]
   errors: string[]
+}
+
+export function normalizeSyncPlatform(raw?: string): 'douyin' | 'xiaohongshu' | 'tencent' | '' {
+  const s = String(raw || '').trim().toLowerCase()
+  if (s === 'douyin' || s === '抖音') return 'douyin'
+  if (s === 'xiaohongshu' || s === 'xhs' || s === '小红书') return 'xiaohongshu'
+  if (s === 'tencent' || s === 'wechat' || s === 'channels' || s === '视频号') return 'tencent'
+  return ''
+}
+
+function platformDisplayLabel(raw?: string): string {
+  const norm = normalizeSyncPlatform(raw)
+  if (norm === 'xiaohongshu') return '小红书'
+  if (norm === 'tencent') return '视频号'
+  if (norm === 'douyin') return '抖音'
+  return String(raw || '抖音')
 }
 
 /** 缓存有效期：十分钟内不重复请求平台。 */
@@ -156,9 +173,14 @@ function sleep(ms: number) {
 export async function syncAccountWorks(input: {
   spaceId: string
   bindingId: string
+  platform?: string
   timeoutMs?: number
 }): Promise<AccountWorksCache> {
   const { spaceId, bindingId } = input
+  const plat = normalizeSyncPlatform(input.platform) || 'douyin'
+  if (plat !== 'douyin') {
+    throw new Error(`${platformDisplayLabel(plat)}创作者后台暂不支持直连接口抓取，当前仅支持抖音自动抓取真实作品数据`)
+  }
   const storagePath = storageFile(spaceId, bindingId)
   if (!existsSync(storagePath)) throw new Error('这个账号没有落盘的登录态，请先在账号页登录/扫码')
 
@@ -221,6 +243,7 @@ export async function syncAccountWorks(input: {
   const cache: AccountWorksCache = {
     bindingId,
     spaceId,
+    platform: plat,
     fetchedAt: Date.now(),
     nickname,
     authorSecUid: secUid,
@@ -244,6 +267,8 @@ function localDay(ms: number) {
 
 /** 把落盘作品转成与复盘同一套口径的指标。 */
 export function worksToMetrics(cache: AccountWorksCache): RetroMetric[] {
+  const platKey = normalizeSyncPlatform(cache.platform) || 'douyin'
+  const platLabel = platformDisplayLabel(platKey)
   return cache.records.map((r) => {
     const publishedAt = r.create_time > 0 ? r.create_time * 1000 : Date.now()
     const day = localDay(publishedAt)
@@ -252,12 +277,14 @@ export function worksToMetrics(cache: AccountWorksCache): RetroMetric[] {
     const shares = num(r.share_count)
     const saves = num(r.collected_count)
     const views = num(r.play_count)
+    const engagement = likes + comments + shares + saves
     return {
-      id: `douyin:${r.aweme_id}`,
-      platform: '抖音',
+      id: `${platKey}:${r.aweme_id}`,
+      platform: platLabel,
       externalId: r.aweme_id,
       title: r.title || r.desc.slice(0, 60) || '（无标题）',
       author: r.nickname || cache.nickname || undefined,
+      source: 'account',
       publishedAt,
       day: day.day,
       hour: day.hour,
@@ -266,8 +293,8 @@ export function worksToMetrics(cache: AccountWorksCache): RetroMetric[] {
       comments,
       shares,
       saves,
-      engagement: likes + comments + shares + saves,
-      engagementRate: null,
+      engagement,
+      engagementRate: views > 0 ? engagement / views : null,
       url: r.aweme_url || null,
       cover: r.cover_url || null,
     } satisfies RetroMetric

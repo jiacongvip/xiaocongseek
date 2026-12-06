@@ -11,7 +11,7 @@ import { DETECTABLE_MC_ROOT } from './mediacrawler-adapter.js'
 import { isSpaceId } from './spaces.js'
 import { scanMediaCrawlerForRetro } from './retro-review.js'
 import type { RetroMetric } from './retro-review.js'
-import { accountWorksFresh, loadAccountWorks, syncAccountWorks, worksToMetrics } from './account-works.js'
+import { accountWorksFresh, loadAccountWorks, normalizeSyncPlatform, syncAccountWorks, worksToMetrics } from './account-works.js'
 
 export type AccountMonitorTask = {
   id: string
@@ -173,7 +173,7 @@ export async function accountMonitor(
   let syncError = ''
   if ((opts.sync === true && !accountWorksFresh(cache, 30_000)) || !cache) {
     try {
-      cache = await syncAccountWorks({ spaceId, bindingId })
+      cache = await syncAccountWorks({ spaceId, bindingId, platform: String(binding?.platform || '') })
     } catch (e) {
       syncError = e instanceof Error ? e.message : 'unknown'
     }
@@ -369,6 +369,57 @@ export function mergeSpaceRetroMetrics(accountMetrics: RetroMetric[], publishedM
     }
   }
   return merged.sort((a, b) => b.publishedAt - a.publishedAt)
+}
+
+export type SpaceSyncAccountResult = {
+  bindingId: string
+  platform: string
+  nickname: string
+  ok: boolean
+  works: number
+  error?: string
+}
+
+/** 对当前公司下所有已授权（或指定平台）账号执行真实平台创作者后台作品抓取。 */
+export async function syncSpaceAccountWorks(
+  spaceId: string,
+  platformFilter?: string,
+): Promise<SpaceSyncAccountResult[]> {
+  const dir = publishSpaceDir(spaceId)
+  const accountsFile = join(dir, 'accounts.json')
+  const store = readJson(accountsFile)
+  const bindings: any[] = Array.isArray(store?.bindings) ? store.bindings : []
+  const filterKey = normalizeSyncPlatform(platformFilter)
+  const results: SpaceSyncAccountResult[] = []
+
+  for (const b of bindings) {
+    const bindingId = String(b?.id || '')
+    if (!bindingId || b?.enabled === false) continue
+    const platKey = normalizeSyncPlatform(b?.platform)
+    if (!platKey) continue
+    if (filterKey && platKey !== filterKey) continue
+    const label = platformLabel(b?.platform)
+    try {
+      const cache = await syncAccountWorks({ spaceId, bindingId, platform: platKey })
+      results.push({
+        bindingId,
+        platform: label,
+        nickname: cache.nickname || String(b?.nickname || ''),
+        ok: true,
+        works: cache.records.length,
+      })
+    } catch (e) {
+      results.push({
+        bindingId,
+        platform: label,
+        nickname: String(b?.nickname || ''),
+        ok: false,
+        works: 0,
+        error: e instanceof Error ? e.message : '抓取失败',
+      })
+    }
+  }
+  return results
 }
 
 export function accountMonitorCapability() {

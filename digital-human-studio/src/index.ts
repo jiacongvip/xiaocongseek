@@ -183,7 +183,7 @@ import {
   scanMediaCrawlerForRetro,
   type RetroRule,
 } from './retro-review.js'
-import { accountMonitor, accountMonitorCapability, mergeSpaceRetroMetrics, spaceAccountWorks, spacePublishedTaskMetrics } from './account-monitor.js'
+import { accountMonitor, accountMonitorCapability, mergeSpaceRetroMetrics, spaceAccountWorks, spacePublishedTaskMetrics, syncSpaceAccountWorks } from './account-monitor.js'
 import { diagnoseMcEnv, provisionMcEnv, mcVendorRoot } from './mediacrawler-provision.js'
 import { setupStatus, setupFootprint, installAsrModel, getSetupProgressMap, parseInstallOutputLine, updateSetupProgress } from './setup-center.js'
 import {
@@ -7818,6 +7818,50 @@ ${angleGuide}
           const primaryPlatforms = [...new Set(primary.map((m: any) => m.platform))]
           const primarySource = owned.metrics.length > 0 ? 'account' : published.length > 0 ? 'published' : 'empty'
           const primaryPayload = { metrics: primary, comments: scanned.comments, platforms: primaryPlatforms, errors: scanned.errors }
+          if (action === 'sync') {
+            const syncResults = await syncSpaceAccountWorks(target, platformFilter)
+            const freshOwned = spaceAccountWorks(target)
+            const freshPublished = spacePublishedTaskMetrics(target)
+            const freshPrimary = mergeSpaceRetroMetrics(freshOwned.metrics, freshPublished)
+            const freshPlatforms = [...new Set(freshPrimary.map((m: any) => m.platform))]
+            const freshMode = freshOwned.metrics.length > 0 ? 'account' : freshPublished.length > 0 ? 'published' : 'empty'
+            const insights = computeRetroInsights(
+              { metrics: freshPrimary, comments: scanned.comments, platforms: freshPlatforms, errors: scanned.errors },
+              platformFilter,
+            )
+            const snapshot = loadRetroReview(target)
+            sendJson(res, 200, {
+              success: true,
+              insights,
+              postNotes: snapshot?.postNotes ?? {},
+              syncResults,
+              dataSource: {
+                mode: freshMode,
+                accounts: freshOwned.accounts,
+                accountWorks: freshOwned.metrics.length,
+                publishedPosts: freshPublished.length,
+                sampleWorks: scanned.metrics.length,
+                sampleComments: scanned.comments.length,
+                sampleRoot: mcRoot,
+                note:
+                  freshMode === 'account'
+                    ? `已整合平台实时同步作品 ${freshOwned.metrics.length} 条与发布中心已发帖子 ${freshPublished.length} 条。`
+                    : freshMode === 'published'
+                      ? `已读取发布中心已发帖子 ${freshPublished.length} 条（部分平台同步未返回数据时请检查账号登录态）。`
+                      : '当前公司暂无已发布帖子或账号同步作品。',
+              },
+              scan: {
+                at: Date.now(),
+                source: freshMode,
+                works: freshPrimary.length,
+                comments: scanned.comments.length,
+                platforms: freshPlatforms,
+                errors: scanned.errors,
+              },
+              capability,
+            })
+            return
+          }
           if (action === 'refresh') {
             const insights = computeRetroInsights(primaryPayload, platformFilter)
             sendJson(res, 200, {

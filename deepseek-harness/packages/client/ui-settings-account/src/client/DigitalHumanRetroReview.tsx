@@ -239,6 +239,7 @@ export function DigitalHumanRetroReview({ spaceId, companyName, onPickCompany }:
   const [workSort, setWorkSort] = useState<'time' | 'views' | 'engagement' | 'rate'>('time')
   const [workOpen, setWorkOpen] = useState(false)
   const [busy, setBusy] = useState(false)
+  const [syncing, setSyncing] = useState(false)
   const [learning, setLearning] = useState(false)
   const [exporting, setExporting] = useState(false)
   const [togglingId, setTogglingId] = useState('')
@@ -293,6 +294,39 @@ export function DigitalHumanRetroReview({ spaceId, companyName, onPickCompany }:
     setExpandedPostId('')
     void load(plat)
   }, [load])
+
+  const syncFromPlatforms = useCallback(async () => {
+    setSyncing(true)
+    setError('')
+    setNotice('')
+    try {
+      const { response, value } = await post({ action: 'sync', platform: selectedPlatform })
+      if (!response.ok || !value.success) {
+        setError(value.error || '平台抓取失败')
+        return
+      }
+      if (value.insights) setInsights(value.insights)
+      if (value.dataSource) setDataSource(value.dataSource)
+      if (value.scan) setScan(value.scan)
+      if (value.postNotes && typeof value.postNotes === 'object') setPostNotes(value.postNotes)
+      const results = Array.isArray(value.syncResults) ? value.syncResults : []
+      const okList = results.filter((r: any) => r.ok).map((r: any) => `${r.platform} ${r.works} 条`)
+      const errList = results.filter((r: any) => !r.ok).map((r: any) => `${r.platform}（${r.error || '失败'}）`)
+      if (okList.length && !errList.length) {
+        setNotice(`已从真实平台抓取：${okList.join('、')}。`)
+      } else if (okList.length && errList.length) {
+        setNotice(`已抓取：${okList.join('、')}；未成功：${errList.join('；')}`)
+      } else if (errList.length) {
+        setError(`平台抓取未成功：${errList.join('；')}`)
+      } else {
+        setNotice('当前公司还没有可同步的已授权平台账号，请先在「账号」页授权。')
+      }
+    } catch (e) {
+      setError(e instanceof Error ? e.message : '平台抓取失败')
+    } finally {
+      if (live.current) setSyncing(false)
+    }
+  }, [post, selectedPlatform])
 
   const learn = useCallback(async () => {
     setLearning(true)
@@ -432,10 +466,13 @@ export function DigitalHumanRetroReview({ spaceId, companyName, onPickCompany }:
           </p>
         </div>
         <div className={css.actions}>
-          <button type="button" onClick={() => void load()} disabled={busy} className={css.btn}>
-            {busy ? '读取中…' : '刷新数据'}
+          <button type="button" onClick={() => void syncFromPlatforms()} disabled={syncing || busy} className={`${css.btn} ${css.btnPrimary}`}>
+            {syncing ? '正在抓取平台数据…' : selectedPlatform ? `抓取${selectedPlatform}真实数据` : '同步平台真实数据'}
           </button>
-          <button type="button" onClick={() => void learn()} disabled={learning || busy} className={css.btn}>
+          <button type="button" onClick={() => void load()} disabled={busy || syncing} className={css.btn}>
+            {busy ? '读取中…' : '刷新视图'}
+          </button>
+          <button type="button" onClick={() => void learn()} disabled={learning || busy || syncing} className={css.btn}>
             {learning ? '提炼中…' : selectedPlatform ? `提炼${selectedPlatform}规则` : '从数据提炼规则'}
           </button>
           <button
