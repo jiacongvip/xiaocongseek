@@ -6212,40 +6212,63 @@ class BaseFileUploader(object):
             frames = [page.main_frame] + [f for f in page.frames if f != page.main_frame]
             for f_idx, frame in enumerate(frames):
                 try:
-                    rows = await frame.evaluate(r"""() => {
-                      const items = [];
+                    diag = await frame.evaluate(r"""() => {
+                      const vw = window.innerWidth || 0;
+                      const vh = window.innerHeight || 0;
+                      const isVis = (el) => {
+                        if (!el) return false;
+                        const r = el.getBoundingClientRect();
+                        if (r.width < 8 || r.height < 8) return false;
+                        const st = window.getComputedStyle(el);
+                        return st.display !== 'none' && st.visibility !== 'hidden' && Number(st.opacity) !== 0;
+                      };
+                      const snap = (el) => {
+                        const r = el.getBoundingClientRect();
+                        const st = window.getComputedStyle(el);
+                        const raw = el.tagName === 'INPUT' ? (el.value || '') : (el.innerText || el.textContent || '');
+                        return {
+                          tag: el.tagName,
+                          cls: String(el.className || '').slice(0, 80),
+                          text: raw.replace(/[\u200b-\u200f\ufeff\s]+/g, '').slice(0, 24),
+                          disabled: Boolean(el.disabled || el.getAttribute('disabled') !== null || el.getAttribute('aria-disabled') === 'true' || String(el.className || '').includes('disabled')),
+                          bg: st.backgroundColor,
+                          x: Math.round(r.x), y: Math.round(r.y), w: Math.round(r.width), h: Math.round(r.height),
+                        };
+                      };
+                      const buttons = [];
+                      const redEls = [];
                       const walk = (root) => {
                         for (const el of root.querySelectorAll('*')) {
                           if (el.shadowRoot) walk(el.shadowRoot);
                           const tag = el.tagName;
                           if (!tag || ['SCRIPT', 'STYLE', 'SVG', 'PATH', 'META', 'LINK', 'HEAD', 'HTML', 'BODY'].includes(tag)) continue;
-                          const raw = el.tagName === 'INPUT' ? (el.value || '') : (el.innerText || el.textContent || '');
-                          const t = raw.replace(/[\u200b-\u200f\ufeff\s]+/g, '');
-                          if (!t || t.length > 16) continue;
-                          if (!t.includes('发布') && !t.includes('暂存') && !t.includes('提交')) continue;
-                          const r = el.getBoundingClientRect();
-                          if (r.width < 10 || r.height < 10) continue;
+                          if (!isVis(el)) continue;
                           const st = window.getComputedStyle(el);
-                          if (st.display === 'none' || st.visibility === 'hidden' || Number(st.opacity) === 0) continue;
-                          items.push({
-                            tag,
-                            cls: String(el.className || '').slice(0, 80),
-                            text: t,
-                            disabled: Boolean(el.disabled || el.getAttribute('disabled') !== null || el.getAttribute('aria-disabled') === 'true' || String(el.className || '').includes('disabled')),
-                            bg: st.backgroundColor,
-                            x: Math.round(r.x), y: Math.round(r.y), w: Math.round(r.width), h: Math.round(r.height),
-                          });
-                          if (items.length >= 25) return;
+                          const m = (st.backgroundColor || '').match(/rgba?\((\d+),\s*(\d+),\s*(\d+)/);
+                          if (m && Number(m[1]) >= 200 && Number(m[2]) <= 90 && Number(m[3]) <= 110 && redEls.length < 15) {
+                            redEls.push(snap(el));
+                          }
+                          const cls = String(el.className || '');
+                          const isBtnLike = tag === 'BUTTON' || el.getAttribute('role') === 'button' || cls.includes('d-button') || cls.includes('publishBtn') || cls.includes('submit') || cls.includes('footer');
+                          if (isBtnLike && buttons.length < 25) {
+                            buttons.push(snap(el));
+                          }
                         }
                       };
                       walk(document);
-                      return items;
+                      const bottomPt = [];
+                      try {
+                        for (const el of (document.elementsFromPoint(Math.round(vw * 0.52), Math.max(10, vh - 45)) || []).slice(0, 6)) {
+                          bottomPt.push(snap(el));
+                        }
+                      } catch {}
+                      const bodyTail = (document.body?.innerText || '').replace(/\s+/g, ' ').slice(-260);
+                      return { vw, vh, scrollH: document.body?.scrollHeight || 0, buttons, redEls, bottomPt, bodyTail };
                     }""")
-                    if rows:
-                        all_rows.append({"frame": f_idx, "url": (frame.url or "")[:120], "items": rows})
-                except Exception:
-                    continue
-            self.logger.info(f"小红书发布按钮候选元素(frames={len(frames)}): {all_rows}")
+                    all_rows.append({"frame": f_idx, "url": (frame.url or "")[:120], "diag": diag})
+                except Exception as fe:
+                    all_rows.append({"frame": f_idx, "url": (frame.url or "")[:120], "err": str(fe)[:160]})
+            self.logger.info(f"小红书发布按钮诊断(frames={len(frames)}): {all_rows}")
         except Exception as e:
             self.logger.warning(f"扫描小红书发布按钮候选失败: {e}")
 
@@ -6254,6 +6277,7 @@ class BaseFileUploader(object):
         for f_idx, frame in enumerate(frames):
             try:
                 handle = await frame.evaluate_handle(r"""() => {
+                  const vh = window.innerHeight || 800;
                   const isVis = (el) => {
                     if (!el) return false;
                     const r = el.getBoundingClientRect();
@@ -6270,13 +6294,24 @@ class BaseFileUploader(object):
                     if (r.x < 220 && r.y < 240) return true;
                     return Boolean(el.closest('.publish-video, nav, [class*="sidebar"], [class*="side-bar"], [class*="left-menu"]'));
                   };
+                  const isRedBg = (el) => {
+                    const bg = window.getComputedStyle(el).backgroundColor || '';
+                    const m = bg.match(/rgba?\((\d+),\s*(\d+),\s*(\d+)/);
+                    return Boolean(m && Number(m[1]) >= 200 && Number(m[2]) <= 90 && Number(m[3]) <= 110);
+                  };
                   const exactTexts = new Set(['发布', '发布视频', '立即发布', '发布笔记', '确认发布']);
                   const hits = [];
                   const draftBtns = [];
+                  const bottomRedBtns = [];
                   const walk = (root) => {
                     for (const el of root.querySelectorAll('*')) {
                       if (el.shadowRoot) walk(el.shadowRoot);
                       if (!isVis(el)) continue;
+                      const r = el.getBoundingClientRect();
+                      if (!isSidebar(el) && isRedBg(el) && r.x > 220 && r.y > vh * 0.55 && r.width >= 44 && r.width <= 260 && r.height >= 28 && r.height <= 68) {
+                        const redTarget = el.closest('button, [role="button"], .d-button, a') || el;
+                        if (!bottomRedBtns.includes(redTarget)) bottomRedBtns.push(redTarget);
+                      }
                       const t = norm(el);
                       if (!t || t.length > 12) continue;
                       if (t === '暂存离开' || t === '存草稿') {
@@ -6305,11 +6340,11 @@ class BaseFileUploader(object):
                       }
                     }
                   }
-                  const isRedBg = (el) => {
-                    const bg = window.getComputedStyle(el).backgroundColor || '';
-                    const m = bg.match(/rgba?\((\d+),\s*(\d+),\s*(\d+)/);
-                    return Boolean(m && Number(m[1]) >= 200 && Number(m[2]) <= 90 && Number(m[3]) <= 110);
-                  };
+                  // 视觉兜底：底部操作栏唯一/最靠下的红色主按钮
+                  if (hits.length === 0 && bottomRedBtns.length > 0) {
+                    bottomRedBtns.sort((a, b) => b.getBoundingClientRect().y - a.getBoundingClientRect().y);
+                    return bottomRedBtns[0];
+                  }
                   hits.sort((a, b) => {
                     const aRed = isRedBg(a) ? 1 : 0;
                     const bRed = isRedBg(b) ? 1 : 0;
@@ -6359,7 +6394,7 @@ class BaseFileUploader(object):
             pass
 
     async def get_xiaohongshu_publish_button(self, page):
-        """定位小红书发布页底部红色「发布」按钮，关闭引导与话题浮层、滚到底部、跨 frame/Shadow DOM 扫描并排除左侧「发布笔记」。"""
+        """定位小红书发布页底部红色「发布」按钮，关闭引导与话题浮层、优先 Playwright 原生角色/文本定位器、跨 frame/Shadow DOM 与底部红按钮兜底。"""
         await self.dismiss_xiaohongshu_popovers(page)
         try:
             await page.keyboard.press("Escape")
@@ -6369,6 +6404,29 @@ class BaseFileUploader(object):
             pass
         valid_texts = {"发布", "发布视频", "立即发布", "发布笔记", "确认发布"}
         frames = [page.main_frame] + [f for f in page.frames if f != page.main_frame]
+        # 1. 优先使用 Playwright 原生角色/文本定位器（自动穿透 Shadow DOM）
+        for f_idx, frame in enumerate(frames):
+            native_locators = [
+                ("role=button[name=发布]", frame.get_by_role("button", name="发布", exact=True)),
+                ("text=发布", frame.get_by_text("发布", exact=True)),
+                ("role=button[name=发布视频]", frame.get_by_role("button", name="发布视频", exact=True)),
+                ("text=发布视频", frame.get_by_text("发布视频", exact=True)),
+            ]
+            for desc, loc in native_locators:
+                try:
+                    count = await loc.count()
+                    for idx in range(count - 1, -1, -1):
+                        cand = loc.nth(idx)
+                        if not await cand.is_visible():
+                            continue
+                        box = await cand.bounding_box()
+                        if box and box.get("x", 0) < 220 and box.get("y", 0) < 240:
+                            continue
+                        self.logger.info(f"通过原生定位器找到小红书发布按钮: {desc} (frame={f_idx}, idx={idx}, box={box})")
+                        return cand
+                except Exception:
+                    continue
+        # 2. 配置选择器跨 frame 扫描
         for frame in frames:
             for sel in self.publish_button_selectors:
                 try:
@@ -6389,6 +6447,7 @@ class BaseFileUploader(object):
                         return cand
                 except Exception:
                     continue
+        # 3. DOM + 暂存离开锚点 + 底部红色主按钮视觉兜底
         dom_btn = await self._find_xiaohongshu_publish_by_dom(page)
         if dom_btn:
             return dom_btn
