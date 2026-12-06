@@ -33,13 +33,17 @@ PLATFORM_CONFIGS = {
                 'input[type="file"][accept*="video/"]',
                 'input[type="file"]'
             ],
-            #发布按钮选择器（严格匹配底部红按钮「发布」，排除左侧导航栏「发布笔记」）
+            #发布按钮选择器（严格匹配底部红按钮「发布」，兼容 button/div/span，排除左侧导航栏「发布笔记」）
             "publish_button": [
                 'button.publishBtn',
                 'button.d-button:text-is("发布")',
+                'div.d-button:text-is("发布")',
+                'div.d-button-content span.d-text:text-is("发布")',
                 'button:text-is("发布")',
-                'button.d-button:has-text("发布"):not(:has-text("发布笔记")):not(:has-text("定时"))',
-                'button:has-text("发布"):not(:has-text("发布笔记")):not(:has-text("定时"))',
+                '[role="button"]:text-is("发布")',
+                'div.d-button-content:text-is("发布")',
+                'span:text-is("发布")',
+                'div:text-is("发布")',
             ],
             #标题编辑器选择器（小红书标题上限 20 字，兼容「填写标题会有更多赞哦」）
             "title_editor": [

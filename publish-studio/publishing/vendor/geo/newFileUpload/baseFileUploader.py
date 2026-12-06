@@ -6185,6 +6185,34 @@ class BaseFileUploader(object):
                 except Exception:
                     pass
 
+    async def get_xiaohongshu_publish_button(self, page):
+        """定位小红书发布页底部红色「发布」按钮，先关闭可能展开的话题浮层并排除左侧「发布笔记」。"""
+        try:
+            await page.keyboard.press("Escape")
+            await page.wait_for_timeout(300)
+        except Exception:
+            pass
+        for sel in self.publish_button_selectors:
+            try:
+                loc = page.locator(sel)
+                count = await loc.count()
+                for idx in range(count - 1, -1, -1):
+                    cand = loc.nth(idx)
+                    if not await cand.is_visible():
+                        continue
+                    txt = "".join((await cand.inner_text() or "").split())
+                    if txt != "发布":
+                        continue
+                    box = await cand.bounding_box()
+                    if box and box.get("x", 0) < 200 and box.get("y", 0) < 220:
+                        # 左侧导航栏「发布笔记」区域，跳过
+                        continue
+                    self.logger.info(f"找到小红书底部发布按钮: {sel} (idx={idx})")
+                    return cand
+            except Exception:
+                continue
+        return await self.find_button(self.publish_button_selectors)
+
     async def wait_xiaohongshu_publish_result(self, page, timeout_ms=30000):
         """
         小红书图文发布后通常不会重新出现可见上传按钮，需要等待跳转或成功提示。
@@ -6623,6 +6651,8 @@ class BaseFileUploader(object):
                     publish_button = await self.get_weibo_publish_button()
                 elif self.is_jianshu_platform():
                     publish_button = await self.click_jianshu_publish_button(page)
+                elif self.is_xiaohongshu_platform():
+                    publish_button = await self.get_xiaohongshu_publish_button(page)
                 else:
                     publish_button = await self.find_button(publish_button_selectors)
                 if not publish_button and self.is_jianshu_platform():
