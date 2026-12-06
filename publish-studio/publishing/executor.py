@@ -217,13 +217,25 @@ def main() -> int:
         runtime.build_playwright_proxy = lambda proxy: None
         sys.modules["utils.account_runtime"] = runtime
 
+        live_log_path = runtime_root / "live.log"
+        def _write_live(msg: str):
+            try:
+                with open(live_log_path, "a", encoding="utf-8") as lf:
+                    lf.write(msg)
+                    lf.flush()
+            except Exception:
+                pass
+        _write_live(f"[executor] browser executable: {chrome_path}\n")
+
         class StderrLogger:
-            # 把适配器日志原样打到 stderr，主 stdout 只留最终 JSON
+            # 把适配器日志原样打到 stderr，同时实时落盘到 live.log，主 stdout 只留最终 JSON
             def __getattr__(self, name):
                 def _log(*args, **kwargs):
                     try:
-                        sys.stderr.write(' '.join(str(a) for a in args) + '\n')
+                        line = ' '.join(str(a) for a in args) + '\n'
+                        sys.stderr.write(line)
                         sys.stderr.flush()
+                        _write_live(line)
                     except Exception:
                         pass
                 return _log

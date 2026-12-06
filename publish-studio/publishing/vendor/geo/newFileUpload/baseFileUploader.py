@@ -171,7 +171,8 @@ class BaseFileUploader(object):
             '--disable-gpu',
             '--ignore-certificate-errors',
             '--start-maximized',
-            '--disable-blink-features=AutomationControlled'
+            '--disable-blink-features=AutomationControlled',
+            '--deny-permission-prompts'
         ]
         # 浏览器语言
         self.browser_lang = self.config["features"].get("browser_lang", 'en-US')
@@ -3060,6 +3061,7 @@ class BaseFileUploader(object):
                         await asyncio.sleep(self.check_interval)
                 elif self.is_xiaohongshu_platform() and self.file_type == 2:
                     started_at = time.time()
+                    last_log_at = -10.0
                     while True:
                         elapsed = time.time() - started_at
                         await self.dismiss_xiaohongshu_popovers(page)
@@ -3067,7 +3069,8 @@ class BaseFileUploader(object):
                         if any(k in body_text for k in ("上传失败", "格式不支持", "视频过大")):
                             self.last_publish_error = "小红书提示视频上传失败或格式不支持"
                             return False
-                        uploading = any(k in body_text for k in ("上传中", "正在上传", "转码中", "视频解析中", "上传进度"))
+                        matched_up = [k for k in ("上传中", "正在上传", "转码中", "视频解析中", "上传进度") if k in body_text]
+                        uploading = bool(matched_up)
                         has_reupload = any(k in body_text for k in ("重新上传", "更换视频", "检测为高清视频"))
                         if not uploading and has_reupload:
                             await self.dismiss_xiaohongshu_popovers(page)
@@ -3081,8 +3084,9 @@ class BaseFileUploader(object):
                         if elapsed > 300:
                             self.last_publish_error = "小红书视频上传超时（超过 5 分钟），已停止未发布"
                             return False
-                        if int(elapsed) % 10 < 2:
-                            self.logger.info(f"小红书视频上传中({elapsed:.0f}s): uploading={uploading}, reupload={has_reupload}, title={title_ready}")
+                        if elapsed - last_log_at >= 6:
+                            last_log_at = elapsed
+                            self.logger.info(f"小红书视频上传中({elapsed:.0f}s): uploading={matched_up}, reupload={has_reupload}, title={title_ready}")
                         await asyncio.sleep(self.check_interval)
                     break
                 else:
@@ -6326,25 +6330,33 @@ class BaseFileUploader(object):
         return None
 
     async def dismiss_xiaohongshu_popovers(self, page):
-        """关闭小红书发布页上的新手引导浮层（如「视频可以PK封面啦，快来试试吧 / 我知道了」等）。"""
-        for sel in (
-            'button:text-is("我知道了")',
-            'button:text-is("知道了")',
-            'button:has-text("我知道了")',
-            'div:text-is("我知道了")',
-            'span:text-is("我知道了")',
-        ):
-            try:
-                loc = page.locator(sel)
-                count = await loc.count()
-                for idx in range(min(count, 4)):
-                    btn = loc.nth(idx)
-                    if await btn.is_visible():
-                        await btn.click(force=True)
-                        await page.wait_for_timeout(300)
-                        self.logger.info(f"小红书已关闭引导浮层: {sel}")
-            except Exception:
-                continue
+        """快速关闭小红书发布页上的新手引导浮层（如「视频可以PK封面啦，快来试试吧 / 我知道了」等）。"""
+        try:
+            closed = await page.evaluate(r"""() => {
+              const clicked = [];
+              const isVis = (el) => {
+                if (!el) return false;
+                const r = el.getBoundingClientRect();
+                if (r.width < 12 || r.height < 12) return false;
+                const s = window.getComputedStyle(el);
+                return s.display !== 'none' && s.visibility !== 'hidden' && Number(s.opacity) !== 0;
+              };
+              for (const el of document.querySelectorAll('button, [role="button"], .d-button, div, span, a')) {
+                if (!isVis(el)) continue;
+                const t = (el.innerText || el.textContent || '').replace(/[\u200b-\u200f\ufeff\s]+/g, '');
+                if (t === '我知道了' || t === '知道了' || t === '稍后再说') {
+                  const target = el.closest('button, [role="button"], .d-button, a') || el;
+                  target.click();
+                  clicked.push(t);
+                }
+              }
+              return clicked;
+            }""")
+            if closed:
+                self.logger.info(f"小红书已关闭引导浮层: {closed}")
+                await page.wait_for_timeout(300)
+        except Exception:
+            pass
 
     async def get_xiaohongshu_publish_button(self, page):
         """定位小红书发布页底部红色「发布」按钮，关闭引导与话题浮层、滚到底部、跨 frame/Shadow DOM 扫描并排除左侧「发布笔记」。"""
