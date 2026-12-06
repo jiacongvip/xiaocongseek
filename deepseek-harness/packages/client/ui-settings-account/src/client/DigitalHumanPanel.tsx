@@ -4852,6 +4852,7 @@ export function DigitalHumanPanel({ sendToChat, askAi }: { sendToChat?: SendToCh
                       spaceId={space.id}
                       companyName={space.name}
                       onPickCompany={() => { setAppPage('companies'); setCompanyOpen(false) }}
+                      onAskAi={askAi ? (prompt) => askAi(prompt, { spaceId: space.id }) : undefined}
                     />
                   )
                 })()}

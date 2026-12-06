@@ -112,6 +112,7 @@ type Props = {
   spaceId: string
   companyName: string
   onPickCompany?: () => void
+  onAskAi?: (prompt: string) => void | Promise<void>
 }
 
 const WORK_PAGE = 12
@@ -222,7 +223,7 @@ function TrendSvg({
   )
 }
 
-export function DigitalHumanRetroReview({ spaceId, companyName, onPickCompany }: Props) {
+export function DigitalHumanRetroReview({ spaceId, companyName, onPickCompany, onAskAi }: Props) {
   const [insights, setInsights] = useState<RetroInsights | null>(null)
   const [scan, setScan] = useState<RetroScan | null>(null)
   const [dataSource, setDataSource] = useState<RetroDataSource | null>(null)
@@ -327,6 +328,87 @@ export function DigitalHumanRetroReview({ spaceId, companyName, onPickCompany }:
       if (live.current) setSyncing(false)
     }
   }, [post, selectedPlatform])
+
+  const triggerAskAi = useCallback(async (prompt: string, label: string) => {
+    if (!onAskAi) {
+      setError('当前环境不支持打开 AI 对话框')
+      return
+    }
+    setError('')
+    try {
+      setNotice(`${label}提示词已放进新对话输入框，点发送即可。`)
+      await onAskAi(prompt)
+    } catch (e) {
+      setError(e instanceof Error ? e.message : '打开 AI 对话框失败')
+    }
+  }, [onAskAi])
+
+  const askAiOverview = useCallback(() => {
+    const scopeLabel = selectedPlatform ? `「${selectedPlatform}」平台` : '全部平台'
+    const t = insights?.totals
+    const rateStr = t && t.views > 0 ? `${((t.engagement / t.views) * 100).toFixed(2)}%` : '暂无播放量'
+    const platLines = (insights?.allPlatforms ?? insights?.byPlatform ?? [])
+      .map(p => `- ${p.platform}：${p.works} 条帖子，播放 ${fmt(p.views)}，总互动 ${fmt(p.engaged)}，单帖均互动 ${fmt(p.avgEngagement ?? Math.round(p.engaged / Math.max(1, p.works)))}`)
+    const topLines = (insights?.topWorks ?? []).slice(0, 5)
+      .map((w, i) => `${i + 1}. [${w.platform}] 《${w.title}》 播放 ${w.views === null ? '—' : fmt(w.views)}，总互动 ${fmt(w.engagement)}`)
+    const hourLines = [...(insights?.hourBuckets ?? [])]
+      .sort((a, b) => b.avgEngagement - a.avgEngagement)
+      .slice(0, 3)
+      .map(h => `${h.key}（${h.works} 条，均互动 ${fmt(h.avgEngagement)}）`)
+    const prompt = [
+      `请帮我做「${companyName || '当前公司'}」在${scopeLabel}的运营数据复盘，并给出可直接执行的下周内容优化方案：`,
+      '',
+      `【复盘范围】${scopeLabel}（共 ${t?.works ?? 0} 条帖子，总播放 ${fmt(t?.views ?? 0)}，总互动 ${fmt(t?.engagement ?? 0)}，赞 ${fmt(t?.likes ?? 0)} / 评 ${fmt(t?.comments ?? 0)} / 转 ${fmt(t?.shares ?? 0)} / 藏 ${fmt(t?.saves ?? 0)}，互动率 ${rateStr}）`,
+      platLines.length ? `【各平台表现】\n${platLines.join('\n')}` : '',
+      topLines.length ? `【表现 Top 帖子】\n${topLines.join('\n')}` : '',
+      hourLines.length ? `【高互动发布时段】${hourLines.join('、')}` : '',
+      '',
+      '请按以下 4 点输出（结论具体、别说空话）：',
+      '1. 哪个平台/哪类帖子表现最好，背后的核心原因是什么；',
+      '2. 互动结构（赞/评/转/藏）里最明显的短板在哪；',
+      '3. 针对下一周发片，给出 3 个具体可执行选题方向与标题钩子；',
+      '4. 不同平台（抖音 / 小红书 / 视频号）各自应该怎么调整封面、标题和发布时段。',
+    ].filter(Boolean).join('\n')
+    void triggerAskAi(prompt, `${scopeLabel}复盘`)
+  }, [companyName, insights, selectedPlatform, triggerAskAi])
+
+  const askAiForPost = useCallback((w: RetroWorkRow) => {
+    const note = (noteDrafts[w.id] ?? postNotes[w.id]?.text ?? '').trim()
+    const rateStr = w.engagementRate !== null ? `${(w.engagementRate * 100).toFixed(2)}%` : '暂无'
+    const deltaStr = w.vsPlatformAvgPct !== null ? `${w.vsPlatformAvgPct >= 0 ? '+' : ''}${w.vsPlatformAvgPct}%` : '暂无'
+    const prompt = [
+      `请帮我深度复盘「${companyName || '当前公司'}」在【${w.platform}】发布的这条帖子，指出问题并给出下条改写方案：`,
+      '',
+      `【标题】${w.title}`,
+      `【发布时间】${w.day} ${String(w.hour).padStart(2, '0')}:00`,
+      w.topics ? `【标签】${w.topics}` : '',
+      `【数据表现】播放 ${w.views === null ? '—' : fmt(w.views)}｜赞 ${fmt(w.likes)}｜评 ${fmt(w.comments)}｜转 ${fmt(w.shares)}｜藏 ${fmt(w.saves)}｜总互动 ${fmt(w.engagement)}｜互动率 ${rateStr}｜对比本平台均值 ${deltaStr}`,
+      w.body ? `【正文】\n${w.body}` : '',
+      note ? `【我的复盘备注】${note}` : '',
+      '',
+      '请直接给出：',
+      '1. 这条帖子的数据诊断（亮点 + 最主要瓶颈）；',
+      '2. 开头前 3 秒钩子、封面文案与标题的 3 个优化改写版本；',
+      '3. 结尾引导评论/收藏的具体话术建议。',
+    ].filter(Boolean).join('\n')
+    void triggerAskAi(prompt, '单帖复盘')
+  }, [companyName, noteDrafts, postNotes, triggerAskAi])
+
+  const askAiForGroup = useCallback((g: RetroPostGroup) => {
+    const rows = g.items.map(item =>
+      `- ${item.platform}（${item.day} ${String(item.hour).padStart(2, '0')}:00）：播放 ${item.views === null ? '—' : fmt(item.views)}，赞 ${fmt(item.likes)}，评 ${fmt(item.comments)}，转 ${fmt(item.shares)}，藏 ${fmt(item.saves)}，总互动 ${fmt(item.engagement)}`
+    )
+    const prompt = [
+      `请帮我对比复盘同一条内容在不同平台的表现差异，给出分平台优化策略：`,
+      '',
+      `【内容标题】${g.title}`,
+      `【分发平台】${g.platforms.join(' / ')}${g.bestPlatform ? `（表现最佳：${g.bestPlatform}）` : ''}`,
+      `【各平台数据】\n${rows.join('\n')}`,
+      '',
+      '请分析：为什么同一条视频在不同平台数据差异大？后续发同一内容时，抖音、小红书、视频号各自应该怎么改标题、封面和标签？',
+    ].join('\n')
+    void triggerAskAi(prompt, '跨平台对比复盘')
+  }, [triggerAskAi])
 
   const learn = useCallback(async () => {
     setLearning(true)
@@ -466,7 +548,12 @@ export function DigitalHumanRetroReview({ spaceId, companyName, onPickCompany }:
           </p>
         </div>
         <div className={css.actions}>
-          <button type="button" onClick={() => void syncFromPlatforms()} disabled={syncing || busy} className={`${css.btn} ${css.btnPrimary}`}>
+          {onAskAi ? (
+            <button type="button" onClick={askAiOverview} disabled={busy} className={`${css.btn} ${css.btnPrimary}`}>
+              {selectedPlatform ? `问 AI 复盘${selectedPlatform}` : '问 AI 复盘'}
+            </button>
+          ) : null}
+          <button type="button" onClick={() => void syncFromPlatforms()} disabled={syncing || busy} className={css.btn}>
             {syncing ? '正在抓取平台数据…' : selectedPlatform ? `抓取${selectedPlatform}真实数据` : '同步平台真实数据'}
           </button>
           <button type="button" onClick={() => void load()} disabled={busy || syncing} className={css.btn}>
@@ -771,14 +858,25 @@ export function DigitalHumanRetroReview({ spaceId, companyName, onPickCompany }:
                                       ? `上次保存：${new Date(postNotes[w.id].updatedAt).toLocaleString('zh-CN')}`
                                       : '笔记按帖子保存在本机'}
                                   </span>
-                                  <button
-                                    type="button"
-                                    disabled={savingNoteId === w.id}
-                                    onClick={() => void savePostNote(w.id)}
-                                    className={`${css.btn} ${css.btnPrimary}`}
-                                  >
-                                    {savingNoteId === w.id ? '保存中…' : '保存复盘笔记'}
-                                  </button>
+                                  <div className={css.controlsRow}>
+                                    {onAskAi ? (
+                                      <button
+                                        type="button"
+                                        onClick={() => askAiForPost(w)}
+                                        className={css.btn}
+                                      >
+                                        问 AI 复盘这条帖子
+                                      </button>
+                                    ) : null}
+                                    <button
+                                      type="button"
+                                      disabled={savingNoteId === w.id}
+                                      onClick={() => void savePostNote(w.id)}
+                                      className={`${css.btn} ${css.btnPrimary}`}
+                                    >
+                                      {savingNoteId === w.id ? '保存中…' : '保存复盘笔记'}
+                                    </button>
+                                  </div>
                                 </div>
                               </div>
                             </div>
@@ -808,6 +906,11 @@ export function DigitalHumanRetroReview({ spaceId, companyName, onPickCompany }:
                     <span>分发 {g.platforms.length} 个平台</span>
                     {g.bestPlatform ? <span className={`${css.deltaBadge} ${css.deltaUp}`}>表现最佳：{g.bestPlatform}</span> : null}
                     <span>合计互动 {fmt(g.totalEngagement)}</span>
+                    {onAskAi ? (
+                      <button type="button" className={css.ruleToggleBtn} onClick={() => askAiForGroup(g)}>
+                        问 AI 对比分析
+                      </button>
+                    ) : null}
                   </div>
                 </div>
                 <table className={css.groupTable}>
