@@ -2152,16 +2152,36 @@ class BaseFileUploader(object):
                     return message
         return None
 
-    async def confirm_douyin_detail_page(self, page):
-        """抖音发布两步走：第一步进详情页，第二步点底部固定「发布」才真正提交。
+    async def find_douyin_publish_button(self, page):
+        """查找抖音发布页底部主「发布」按钮，不依赖易变的 Webpack 哈希类名。"""
+        selectors = [
+            "button:text-is('发布')",
+            'button.semi-button-primary:has-text("发布")',
+            'button[class*="primary"]:text-is("发布")',
+            'button.primary-cECiOJ',
+            'button:has-text("发布"):not(:has-text("高清发布")):not(:has-text("作品发布")):not(:has-text("定时发布")):not(:has-text("暂存")):not(:has-text("草稿"))',
+        ]
+        for sel in selectors:
+            try:
+                loc = page.locator(sel)
+                count = await loc.count()
+                for idx in range(count - 1, -1, -1):
+                    cand = loc.nth(idx)
+                    if await cand.is_visible():
+                        return cand
+            except Exception:
+                continue
+        return None
 
-        返回 True 只代表「已离开视频发布页，平台接受了提交」；如果一直停在 /content/upload
-        或 /content/post/，说明视频没传完/按钮没点成，必须返回 False 并把原因写进 last_publish_error，
-        不能再无条件返回 True 造成「记录已发布、平台没有作品」。
+    async def confirm_douyin_detail_page(self, page):
+        """抖音发布提交确认：兼容单页/两步详情页改版，不依赖固定哈希类名。
+
+        返回 True 代表已离开发布页或页面出现发布成功提示；仍停留在 /content/upload
+        或 /content/post/ 时最多补点两次底部主「发布」按钮，仍未提交则返回 False。
         """
         clicked = 0
         saw_detail = False
-        for _ in range(15):
+        for _ in range(18):
             # 出现短信验证/登录失效等拦截时别再盲点「发布」
             blocker = await self.detect_common_blocker(page)
             if blocker:
@@ -2169,20 +2189,42 @@ class BaseFileUploader(object):
                 self.logger.error(blocker)
                 return False
             url = page.url or ""
+            try:
+                body = " ".join((await page.locator("body").inner_text()).replace("\xa0", " ").split())
+            except Exception:
+                body = ""
+            if any(k in body for k in ("发布成功", "作品发布成功", "已提交审核")):
+                self.logger.info(f"抖音页面已出现发布成功提示：{url}")
+                return True
+            # 若弹出二次确认框（如「确认发布」「继续发布」），先点确认
+            for confirm_sel in ("button:text-is('确认发布')", "button:text-is('继续发布')", "button:text-is('确定发布')"):
+                try:
+                    cbtn = page.locator(confirm_sel).last
+                    if await cbtn.count() and await cbtn.is_visible() and not await cbtn.is_disabled():
+                        self.logger.info(f"  [-] 抖音确认弹窗：点击 {confirm_sel}")
+                        await cbtn.click(force=True)
+                        await asyncio.sleep(3)
+                        break
+                except Exception:
+                    pass
             if "/content/post/" in url:
                 saw_detail = True
                 try:
-                    btn = page.locator("button.primary-cECiOJ").last
+                    btn = await self.find_douyin_publish_button(page)
                     if clicked >= 2:
                         # 已经点过两次，别再重复点，避免同一条视频被重复提交；只等页面跳转
                         await asyncio.sleep(2)
                         continue
-                    if await btn.count() and await btn.is_visible():
+                    if btn is not None:
                         if await btn.is_disabled():
                             self.logger.info("抖音详情页「发布」按钮暂不可点（视频可能仍在上传/校验）")
                         else:
                             self.logger.info("  [-] 抖音详情页二次确认：点击底部「发布」")
                             clicked += 1
+                            try:
+                                await btn.scroll_into_view_if_needed()
+                            except Exception:
+                                pass
                             await btn.click(force=True)
                             await asyncio.sleep(4)
                             continue
@@ -2191,8 +2233,7 @@ class BaseFileUploader(object):
                 await asyncio.sleep(2)
                 continue
             if "/content/upload" in url:
-                body = " ".join((await page.locator("body").inner_text()).replace("\xa0", " ").split())
-                if any(k in body for k in ("上传中", "正在上传", "处理中", "转码中")):
+                if any(k in body for k in ("正在上传", "视频上传中", "取消上传")):
                     self.logger.info("抖音仍在视频上传页，等待上传完成后再提交，不点发布")
                 await asyncio.sleep(2)
                 continue
@@ -2514,23 +2555,86 @@ class BaseFileUploader(object):
             size_mb = 0
         return max(900, min(3600, int(size_mb * 12) + 180))
 
-    async def wait_douyin_upload_complete(self, page):
-        """抖音视频上传完成检测。
+    async def inspect_douyin_upload_state(self, page):
+        """结构化检测抖音视频上传与编辑页就绪状态。
 
-        抖音的「发布」按钮在上传过程中也可能可点，不能像通用分支那样“按钮能点就算传完”，
-        否则大视频传到 30% 就会提前进入标题/封面/发布，最终平台没收到成片，却把流程当成功。
-        这里以「页面不再显示上传中/处理中」+「进度 100% / 重新上传按钮 / 视频预览出现」为准；
-        超时按实际进度动态放宽，只有进度长时间不动才判失败，超时绝不点发布。
+        新版抖音创作者中心在视频上传完成后，页面其他区域（如高清检测、封面/合规检测、侧栏）
+        可能仍包含「处理中」等静态字样；不能仅凭整页 innerText 含「处理中」就一直死等。
+        """
+        try:
+            return await page.evaluate(r"""() => {
+              const isVis = (el) => {
+                if (!el) return false;
+                const r = el.getBoundingClientRect();
+                const s = window.getComputedStyle(el);
+                return s.display !== 'none' && s.visibility !== 'hidden' && Number(s.opacity) !== 0 && (r.width > 0 || r.height > 0);
+              };
+              const body = String(document.body?.innerText || '').replace(/\xa0/g, ' ').replace(/\s+/g, ' ');
+              const activeWords = ['正在上传', '视频上传中', '取消上传', '上传中'];
+              const softWords = ['处理中', '转码中'];
+              const matchedActive = activeWords.filter(k => body.includes(k));
+              const matchedSoft = softWords.filter(k => body.includes(k));
+              const hasReupload = Array.from(document.querySelectorAll('button, span, a, div')).some(el => {
+                if (!isVis(el)) return false;
+                const t = (el.innerText || '').trim();
+                return t === '重新上传' || t === '更换视频' || t === '重新选择';
+              });
+              const hasVideo = document.querySelectorAll('video').length > 0;
+              const hasTitleInput = Array.from(document.querySelectorAll('input')).some(el => {
+                if (!isVis(el)) return false;
+                const ph = el.getAttribute('placeholder') || '';
+                return ph.includes('标题') || String(el.className || '').includes('semi-input');
+              });
+              const hasEditor = Array.from(document.querySelectorAll('[contenteditable="true"]')).some(isVis);
+              let publishVisible = false;
+              let publishEnabled = false;
+              for (const btn of document.querySelectorAll('button')) {
+                if (!isVis(btn)) continue;
+                const t = (btn.innerText || '').replace(/\s+/g, '').trim();
+                if (t === '发布') {
+                  publishVisible = true;
+                  const cls = String(btn.className || '');
+                  const dis = Boolean(btn.disabled || btn.getAttribute('disabled') !== null || btn.getAttribute('aria-disabled') === 'true' || cls.includes('disabled'));
+                  if (!dis) publishEnabled = true;
+                }
+              }
+              return {
+                url: location.href,
+                body,
+                matchedActive,
+                matchedSoft,
+                hasReupload,
+                hasVideo,
+                hasTitleInput,
+                hasEditor,
+                publishVisible,
+                publishEnabled,
+              };
+            }""")
+        except Exception as e:
+            self.logger.warning(f"检测抖音上传状态异常: {e}")
+            return {}
+
+    async def wait_douyin_upload_complete(self, page):
+        """抖音视频上传完成检测（适配新版创作者中心）。
+
+        1. 仍在活跃上传（有上升中的 % 进度，或出现「正在上传/视频上传中/取消上传」）时耐心等待；
+        2. 一旦进度到达 100%、或进度条消失且出现「重新上传/更换视频」或「视频预览 + 标题框/可用发布按钮」，
+           即使页面其他角落仍有「处理中」字样也正常放行进入填写标题正文阶段。
         """
         started_at = time.time()
         timeout = self.douyin_upload_timeout_seconds()
         last_pct = None
+        max_pct = 0
         last_progress_at = started_at
         stable = 0
         last_log_at = 0.0
         while True:
             elapsed = time.time() - started_at
-            body = " ".join((await page.locator("body").inner_text()).replace("\xa0", " ").split())
+            st = await self.inspect_douyin_upload_state(page)
+            body = st.get("body") or ""
+            if not body:
+                body = " ".join((await page.locator("body").inner_text()).replace("\xa0", " ").split())
             if any(k in body for k in ("上传失败，请", "视频上传失败", "重新上传失败")):
                 self.last_publish_error = "抖音提示视频上传失败，请检查文件后重新发送"
                 self.report_progress(f"{self.platform_name}：视频上传失败", "error")
@@ -2540,45 +2644,70 @@ class BaseFileUploader(object):
                 self.report_progress(f"{self.platform_name}：视频格式不被平台支持", "error")
                 return False
 
-            uploading = any(k in body for k in ("上传中", "正在上传", "视频上传中", "处理中", "转码中"))
+            url = st.get("url") or (page.url or "")
+            on_post_page = "/content/post/" in url
+            matched_active = st.get("matchedActive") or []
+            matched_soft = st.get("matchedSoft") or []
+            has_reupload = bool(st.get("hasReupload"))
+            video_preview = bool(st.get("hasVideo"))
+            has_title = bool(st.get("hasTitleInput"))
+            has_editor = bool(st.get("hasEditor"))
+            publish_enabled = bool(st.get("publishEnabled"))
+
             percents = [int(x) for x in re.findall(r"(\d{1,3})\s*%", body) if int(x) <= 100]
             pct = max(percents) if percents else None
             if pct is not None and pct != last_pct:
                 last_pct = pct
+                if pct > max_pct and elapsed >= 5:
+                    max_pct = pct
                 last_progress_at = time.time()
                 self.logger.info(f"抖音视频上传进度 {pct}%（已用 {elapsed:.0f}s）")
-                # 按已用时间/当前进度反推总耗时，再留 40% 余量；慢网也不会被固定超时误杀
                 if pct > 0:
                     estimated_total = elapsed / (pct / 100.0)
                     timeout = max(timeout, min(3600, int(estimated_total * 1.4) + 120))
-            try:
-                replace_visible = await page.locator("text=重新上传").count() > 0
-            except Exception:
-                replace_visible = False
-            try:
-                video_preview = await page.locator("video").count() > 0
-            except Exception:
-                video_preview = False
 
+            # 严格区分「正在上传文件」vs「传完后页面其余角落残留的 处理中/转码中」
+            actively_uploading = bool(matched_active) or (pct is not None and pct < 100 and bool(matched_soft))
             progress_done = pct is not None and pct >= 100
-            if not uploading and (progress_done or replace_visible or (pct is None and video_preview)):
+            # 情况 A：完全没有活跃上传提示，且出现 100% / 重新上传 / 编辑页就绪+视频预览
+            ready_clean = (not actively_uploading) and (
+                progress_done
+                or has_reupload
+                or (pct is None and video_preview and (on_post_page or has_title or has_editor or publish_enabled))
+            )
+            # 情况 B：已经经历过进度条上传（max_pct >= 10），随后进度百分比彻底消失且编辑页+发布按钮已就绪
+            # （兜底页面某个无关元素残留「上传中/处理中」文案导致死等）
+            ready_after_progress_vanished = (
+                max_pct >= 10
+                and pct is None
+                and video_preview
+                and (has_reupload or (has_title and publish_enabled))
+                and (time.time() - last_progress_at >= 8)
+            )
+
+            if ready_clean or ready_after_progress_vanished:
                 stable += 1
                 if stable >= 2:
-                    self.logger.info(f"抖音视频上传完成（耗时 {elapsed:.0f}s，最后进度 {pct if pct is not None else '未知'}%）")
+                    self.logger.info(
+                        f"抖音视频上传完成（耗时 {elapsed:.0f}s，最后进度 {pct if pct is not None else '已结束'}%，"
+                        f"reupload={has_reupload}, title={has_title}, publishEnabled={publish_enabled}, "
+                        f"soft={matched_soft}）"
+                    )
                     self.report_progress(f"{self.platform_name}：视频上传完成")
                     return True
             else:
                 stable = 0
 
-            # 至少每 30 秒打一行日志，既方便用户看进度，也让执行器知道进程没卡死
-            if elapsed - last_log_at >= 30:
+            # 每 20 秒打印一次结构化状态，便于排查改版
+            if elapsed - last_log_at >= 20:
                 last_log_at = elapsed
                 self.logger.info(
-                    f"抖音视频上传中（{elapsed:.0f}s/{int(timeout)}s）：uploading={uploading}, "
-                    f"progress={pct if pct is not None else '未知'}, preview={video_preview}"
+                    f"抖音视频上传中（{elapsed:.0f}s/{int(timeout)}s）：active={matched_active}, soft={matched_soft}, "
+                    f"progress={pct if pct is not None else '未知'}, reupload={has_reupload}, "
+                    f"preview={video_preview}, title={has_title}, publishEnabled={publish_enabled}"
                 )
 
-            # 进度 8 分钟没动，基本是网络断了或平台卡住，明确失败，别无限等
+            # 进度 8 分钟没动，明确失败，别无限等
             if pct is not None and time.time() - last_progress_at > 480:
                 self.last_publish_error = f"抖音视频上传卡住：进度停在 {pct}% 超过 8 分钟，已停止，未点击发布"
                 self.report_progress(f"{self.platform_name}：视频上传卡住", "error")

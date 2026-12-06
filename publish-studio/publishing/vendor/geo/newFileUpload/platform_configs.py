@@ -177,22 +177,50 @@ PLATFORM_CONFIGS = {
         "creator_video_url": "https://creator.douyin.com/creator-micro/content/upload",
         "creator_image_url": "https://creator.douyin.com/creator-micro/content/upload?default-tab=3",
         "selectors": {
-            "upload_button": ['span.semi-button-content-right:has-text("上传视频")', 'span.semi-button-content-right:has-text("上传图文")'],
+            "upload_button": [
+                'span.semi-button-content-right:has-text("上传视频")',
+                'button:has-text("上传视频")',
+                'span:text-is("上传视频")',
+                'button:has-text("选择文件")',
+                'span.semi-button-content-right:has-text("上传图文")',
+                'button:has-text("上传图文")',
+            ],
             "direct_file_input": [
                 'input[type="file"][accept*="image/"]',
                 'input[type="file"][multiple]'
             ],
-            "publish_button": ["button:text-is('发布')", 'button.primary-cECiOJ', 'role=button[name="发布" exact]', 'button:has-text("发布"):not(:has-text("高清发布")):not(:has-text("作品发布"))'],
-            "title_editor": ['input[placeholder="填写作品标题，为作品获得更多流量"]', 'input.semi-input.semi-input-default'],
+            "publish_button": [
+                "button:text-is('发布')",
+                'button.semi-button-primary:has-text("发布")',
+                'button[class*="primary"]:text-is("发布")',
+                'button.primary-cECiOJ',
+                'role=button[name="发布" exact]',
+                'button:has-text("发布"):not(:has-text("高清发布")):not(:has-text("作品发布")):not(:has-text("定时发布")):not(:has-text("暂存")):not(:has-text("草稿"))'
+            ],
+            "title_editor": [
+                'input[placeholder="填写作品标题，为作品获得更多流量"]',
+                'input[placeholder*="填写作品标题"]',
+                'input[placeholder*="添加作品标题"]',
+                'input[placeholder*="作品标题"]',
+                'input[placeholder*="标题"]',
+                'input.semi-input.semi-input-default',
+                'input.semi-input',
+            ],
             "textbox_selectors": [
                 'div.zone-container.editor-kit-container.editor.editor-comp-publish[contenteditable="true"]',
+                'div.zone-container.editor-kit-container[contenteditable="true"]',
                 'div[data-line-wrapper="true"]',
+                'div[contenteditable="true"][data-placeholder*="简介"]',
+                'div[contenteditable="true"][data-placeholder*="作品"]',
+                'div[contenteditable="true"][data-placeholder*="描述"]',
+                'div[contenteditable="true"][role="textbox"]',
+                'div.ace-line',
             ],
-            "thumbnail_button": ["//span[contains(text(), '添加封面')]"],
-            "thumbnail_finish": ['button.semi-button-content-right:has-text("完成")'],
-            "schedule_button": ['button:has-text("定时发布")'],
-            "date_input": ['.el-input__inner[placeholder="选择日期和时间"]'],
-            "time_input": ['.el-input__inner[placeholder="选择日期和时间"]'],
+            "thumbnail_button": ["//span[contains(text(), '添加封面')]", "//span[contains(text(), '选择封面')]"],
+            "thumbnail_finish": ['button.semi-button-content-right:has-text("完成")', 'button:has-text("完成")'],
+            "schedule_button": ['button:has-text("定时发布")', 'label:has-text("定时发布")'],
+            "date_input": ['.el-input__inner[placeholder="选择日期和时间"]', 'input[placeholder*="日期和时间"]'],
+            "time_input": ['.el-input__inner[placeholder="选择日期和时间"]', 'input[placeholder*="日期和时间"]'],
         },
         "features": {
             # 平台功能支持
