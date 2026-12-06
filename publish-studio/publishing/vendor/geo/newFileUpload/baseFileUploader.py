@@ -2152,8 +2152,29 @@ class BaseFileUploader(object):
                     return message
         return None
 
+    async def dismiss_douyin_popovers(self, page):
+        """关闭抖音新版发布页上的引导浮层（「视频预览功能 / 我知道了」「通知中心搬到这里啦 / 知道了」等）。"""
+        for sel in (
+            "button:text-is('我知道了')",
+            "button:text-is('知道了')",
+            "button:has-text('我知道了')",
+            "button:has-text('知道了')",
+        ):
+            try:
+                loc = page.locator(sel)
+                count = await loc.count()
+                for idx in range(min(count, 4)):
+                    btn = loc.nth(idx)
+                    if await btn.is_visible():
+                        await btn.click(force=True)
+                        await page.wait_for_timeout(300)
+                        self.logger.info(f"抖音已关闭引导浮层: {sel}")
+            except Exception:
+                continue
+
     async def find_douyin_publish_button(self, page):
         """查找抖音发布页底部主「发布」按钮，不依赖易变的 Webpack 哈希类名。"""
+        await self.dismiss_douyin_popovers(page)
         selectors = [
             "button:text-is('发布')",
             'button.semi-button-primary:has-text("发布")',
@@ -2666,32 +2687,38 @@ class BaseFileUploader(object):
                     estimated_total = elapsed / (pct / 100.0)
                     timeout = max(timeout, min(3600, int(estimated_total * 1.4) + 120))
 
-            # 严格区分「正在上传文件」vs「传完后页面其余角落残留的 处理中/转码中」
-            actively_uploading = bool(matched_active) or (pct is not None and pct < 100 and bool(matched_soft))
+            if on_post_page:
+                await self.dismiss_douyin_popovers(page)
+
+            # 严格区分「正在上传文件」vs「传完后页面其余角落残留的 处理中/转码中/封面生成中」
+            # 注意：进入 /content/post/ 编辑页后，只要没有「正在上传/视频上传中/取消上传」和上涨中的百分比，即视为上传完成
+            hard_uploading = any(k in body for k in ("正在上传", "视频上传中", "取消上传"))
+            actively_uploading = hard_uploading or (pct is not None and pct < 100 and (bool(matched_active) or bool(matched_soft)))
             progress_done = pct is not None and pct >= 100
-            # 情况 A：完全没有活跃上传提示，且出现 100% / 重新上传 / 编辑页就绪+视频预览
+            editor_mounted = on_post_page and (has_title or has_editor or publish_enabled)
+            # 情况 A：完全没有活跃上传提示，且出现 100% / 重新上传 / 编辑页已挂载（不强依赖 <video> 标签）
             ready_clean = (not actively_uploading) and (
                 progress_done
                 or has_reupload
-                or (pct is None and video_preview and (on_post_page or has_title or has_editor or publish_enabled))
+                or (pct is None and editor_mounted)
+                or (pct is None and video_preview and (has_title or has_editor or publish_enabled))
             )
-            # 情况 B：已经经历过进度条上传（max_pct >= 10），随后进度百分比彻底消失且编辑页+发布按钮已就绪
-            # （兜底页面某个无关元素残留「上传中/处理中」文案导致死等）
+            # 情况 B：已经经历过进度条上传（max_pct >= 10），随后进度百分比彻底消失且编辑页已就绪
             ready_after_progress_vanished = (
                 max_pct >= 10
                 and pct is None
-                and video_preview
-                and (has_reupload or (has_title and publish_enabled))
-                and (time.time() - last_progress_at >= 8)
+                and (editor_mounted or (video_preview and (has_reupload or has_title or publish_enabled)))
+                and (time.time() - last_progress_at >= 6)
             )
 
             if ready_clean or ready_after_progress_vanished:
                 stable += 1
                 if stable >= 2:
+                    await self.dismiss_douyin_popovers(page)
                     self.logger.info(
                         f"抖音视频上传完成（耗时 {elapsed:.0f}s，最后进度 {pct if pct is not None else '已结束'}%，"
-                        f"reupload={has_reupload}, title={has_title}, publishEnabled={publish_enabled}, "
-                        f"soft={matched_soft}）"
+                        f"onPost={on_post_page}, reupload={has_reupload}, title={has_title}, "
+                        f"editor={has_editor}, publishEnabled={publish_enabled}, soft={matched_soft}）"
                     )
                     self.report_progress(f"{self.platform_name}：视频上传完成")
                     return True
@@ -3292,6 +3319,8 @@ class BaseFileUploader(object):
                 await self.dismiss_sohu_article_tip(page)
             if self.is_csdn_platform():
                 await self.dismiss_csdn_tip(page)
+            if self.is_douyin_platform():
+                await self.dismiss_douyin_popovers(page)
 
             body_text = self.text
             title_filled = False

@@ -209,6 +209,7 @@ PLATFORM_CONFIGS = {
             "textbox_selectors": [
                 'div.zone-container.editor-kit-container.editor.editor-comp-publish[contenteditable="true"]',
                 'div.zone-container.editor-kit-container[contenteditable="true"]',
+                'div[contenteditable="true"][data-placeholder*="添加作品简介"]',
                 'div[data-line-wrapper="true"]',
                 'div[contenteditable="true"][data-placeholder*="简介"]',
                 'div[contenteditable="true"][data-placeholder*="作品"]',
