@@ -33,31 +33,34 @@ PLATFORM_CONFIGS = {
                 'input[type="file"][accept*="video/"]',
                 'input[type="file"]'
             ],
-            #发布按钮选择器（兼容新版 d-button 与 publishBtn）
+            #发布按钮选择器（严格匹配底部红按钮「发布」，排除左侧导航栏「发布笔记」）
             "publish_button": [
                 'button.publishBtn',
-                'button.d-button:has-text("发布")',
-                'div.d-button-content span.d-text:has-text("发布")',
-                'button:has-text("发布笔记")',
-                'button:has-text("发布")'
+                'button.d-button:text-is("发布")',
+                'button:text-is("发布")',
+                'button.d-button:has-text("发布"):not(:has-text("发布笔记")):not(:has-text("定时"))',
+                'button:has-text("发布"):not(:has-text("发布笔记")):not(:has-text("定时"))',
             ],
-            #标题编辑器选择器（小红书标题上限 20 字）
+            #标题编辑器选择器（小红书标题上限 20 字，兼容「填写标题会有更多赞哦」）
             "title_editor": [
+                'input[placeholder*="填写标题会有更多赞哦"]',
                 'input.d-text[type="text"][placeholder*="填写标题"]',
                 'input[placeholder*="填写标题"]',
+                'textarea[placeholder*="填写标题"]',
                 'input[placeholder*="输入标题"]',
                 'input[placeholder*="标题"]',
-                '.titleInput input[type="text"]'
+                '.titleInput input[type="text"]',
             ],
-            #正文编辑器输入框选择器（兼容 tiptap / ProseMirror / Quill）
+            #正文编辑器输入框选择器（兼容 tiptap / ProseMirror / Quill 及「输入正文描述」）
             "textbox_selectors": [
                 'div.tiptap.ProseMirror[contenteditable="true"][role="textbox"]',
                 'div.ProseMirror[contenteditable="true"]',
                 'div.ql-editor[contenteditable="true"]',
                 '#post-textarea',
+                'div[contenteditable="true"][data-placeholder*="输入正文描述"]',
                 'div[contenteditable="true"][data-placeholder*="正文"]',
                 'div[contenteditable="true"][data-placeholder*="描述"]',
-                'div[contenteditable="true"][role="textbox"]'
+                'div[contenteditable="true"][role="textbox"]',
             ],
             #封面按钮选择器
             "thumbnail_button": [

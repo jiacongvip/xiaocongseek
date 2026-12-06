@@ -228,12 +228,12 @@ class BaseFileUploader(object):
             return [str(path) for path in self.file_paths]
         return self.file_path
 
-    async def hold_debug_window_on_failure(self, page, timeout_ms=180000):
+    async def hold_debug_window_on_failure(self, page, timeout_ms=8000):
         if self.headless or not self.is_xiaohongshu_platform():
             return
 
-        self.logger.warning("小红书发布失败，浏览器窗口将暂时保留，方便人工查看页面卡点")
-        self.report_progress(f"{self.platform_name}：发布失败，浏览器窗口将保留 3 分钟供排查", "warning")
+        self.logger.warning("小红书发布失败，浏览器窗口将短暂保留 8 秒后关闭")
+        self.report_progress(f"{self.platform_name}：发布失败，窗口即将关闭", "warning")
         try:
             await self.capture_progress_snapshot(page, "发布失败，保留浏览器供排查")
         except Exception:
@@ -3051,6 +3051,29 @@ class BaseFileUploader(object):
                     else:
                         self.logger.info(f"小红书图文仍在上传处理中，预览图数量 {preview_count}/{expected_count}")
                         await asyncio.sleep(self.check_interval)
+                elif self.is_xiaohongshu_platform() and self.file_type == 2:
+                    started_at = time.time()
+                    while True:
+                        elapsed = time.time() - started_at
+                        body_text = " ".join((await page.locator('body').inner_text()).replace("\xa0", " ").split())
+                        if any(k in body_text for k in ("上传失败", "格式不支持", "视频过大")):
+                            self.last_publish_error = "小红书提示视频上传失败或格式不支持"
+                            return False
+                        uploading = any(k in body_text for k in ("上传中", "正在上传", "转码中", "视频解析中", "上传进度"))
+                        has_reupload = any(k in body_text for k in ("重新上传", "更换视频", "检测为高清视频"))
+                        title_ready = await self.find_button(self.editor_button_locators) is not None
+                        pub_btn = await self.find_button(self.publish_button_selectors)
+                        pub_ready = pub_btn is not None and (await pub_btn.get_attribute("disabled") is None)
+                        if not uploading and (has_reupload or (title_ready and pub_ready)):
+                            self.logger.info(f"小红书视频上传完成（耗时 {elapsed:.0f}s，reupload={has_reupload}, title={title_ready}, pub={pub_ready}）")
+                            break
+                        if elapsed > 300:
+                            self.last_publish_error = "小红书视频上传超时（超过 5 分钟），已停止未发布"
+                            return False
+                        if int(elapsed) % 10 < 2:
+                            self.logger.info(f"小红书视频上传中({elapsed:.0f}s): uploading={uploading}, reupload={has_reupload}, title={title_ready}, pub={pub_ready}")
+                        await asyncio.sleep(self.check_interval)
+                    break
                 else:
                     # 其他平台，使用find_button方法查找发布按钮，发布按钮能点了就代表上传完毕了
                     publish_button = await self.find_button(self.publish_button_selectors)               
