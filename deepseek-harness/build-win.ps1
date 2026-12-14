@@ -55,13 +55,13 @@ $pluginRoot = Resolve-Path (Join-Path $PSScriptRoot '..\digital-human-studio')
 $publishRoot = Resolve-Path (Join-Path $PSScriptRoot '..\publish-studio')
 
 if (Test-Path $tscJs) {
-  $dhsFiles = (Get-ChildItem (Join-Path $pluginRoot 'src') -Filter '*.ts').FullName
+  $dhsFiles = (Get-ChildItem (Join-Path $pluginRoot 'src') -Filter '*.ts' -Recurse).FullName
   & node $tscJs --ignoreConfig --target es2022 --lib es2022 --module esnext --moduleResolution bundler --verbatimModuleSyntax --outDir (Join-Path $pluginRoot 'dist') --rootDir (Join-Path $pluginRoot 'src') --skipLibCheck --esModuleInterop --noEmitOnError false --types node --typeRoots $typeRoots @dhsFiles | Out-Null
   $global:LASTEXITCODE = 0
   if (-not (Test-Path (Join-Path $pluginRoot 'dist\index.js'))) { Fail "digital-human-studio 编译失败（未生成 dist\index.js）" }
   Write-Host "  digital-human-studio dist/ 已编译"
 
-  $pubFiles = (Get-ChildItem (Join-Path $publishRoot 'src') -Filter '*.ts').FullName
+  $pubFiles = (Get-ChildItem (Join-Path $publishRoot 'src') -Filter '*.ts' -Recurse).FullName
   & node $tscJs --ignoreConfig --target es2022 --module nodenext --moduleResolution nodenext --outDir (Join-Path $publishRoot 'dist') --rootDir (Join-Path $publishRoot 'src') --skipLibCheck --esModuleInterop --noEmitOnError false --types node --typeRoots $typeRoots @pubFiles | Out-Null
   $global:LASTEXITCODE = 0
   if (-not (Test-Path (Join-Path $publishRoot 'dist\index.js'))) { Fail "publish-studio 编译失败（未生成 dist\index.js）" }
