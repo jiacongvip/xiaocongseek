@@ -1223,12 +1223,15 @@ export function DigitalHumanPanel({ sendToChat, askAi, onOpenSettings }: { sendT
     directorPlan?: { avatarName?: string; route?: string; templateName?: string }
     renderResult?: { progress?: number; subStep?: string }
     chatTask?: {
+      format?: string
       formatLabel?: string
       idea?: string
       avatarName?: string
       stageText?: string
       progress?: number
       launchedAt?: number
+      promptSent?: string
+      artifacts?: Array<{ id: string; kind: string; label: string }>
     }
     updatedAt?: number
     createdAt?: number
@@ -4327,27 +4330,32 @@ export function DigitalHumanPanel({ sendToChat, askAi, onOpenSettings }: { sendT
                     })
                     .map((item) => {
                       const isChat = item.runMode === 'chat'
+                      const isPostEdit = isChat && item.chatTask?.format === 'post_edit'
                       const isRunning = item.status === 'running'
                       const isDone = item.status === 'completed' || (!isChat && item.status === 'awaiting_review' && item.currentStep >= 6)
                       const isFailed = item.status === 'failed'
-                      const isDraft = !isRunning && !isDone && !isFailed && (!isChat ? Boolean(item.wizardStep && item.wizardStep < 6) : !item.chatTask?.launchedAt)
+                      const isSavedPending = isChat && !isRunning && !isDone && !isFailed && !item.chatTask?.launchedAt && Boolean(item.chatTask?.promptSent || Number(item.wizardStep || 0) >= 7)
+                      const isDraft = !isRunning && !isDone && !isFailed && !isSavedPending && (!isChat ? Boolean(item.wizardStep && item.wizardStep < 6) : !item.chatTask?.launchedAt)
                       const pct = isDone ? 100 : Math.min(99, Math.max(0, Math.round(Number(item.chatTask?.progress ?? item.renderResult?.progress ?? 0))))
+                      const artCount = Array.isArray(item.chatTask?.artifacts) ? item.chatTask.artifacts.length : 0
                       const title = String(
                         item.chatTask?.idea
                         || item.topicResult?.title
                         || item.topicInput
-                        || (isChat ? `${item.companyName || '当前公司'} · AI 对话任务` : `${item.companyName || '当前公司'} · 视频任务`),
+                        || (isPostEdit ? `${item.companyName || '当前公司'} · 口播原片精修` : isChat ? `${item.companyName || '当前公司'} · AI 对话任务` : `${item.companyName || '当前公司'} · 视频任务`),
                       ).trim()
                       const sub = isRunning
                         ? (item.chatTask?.stageText || item.renderResult?.subStep || (isChat ? '主 AI 正在对话创作中…' : '正在后台生成视频…'))
                         : isDone
-                          ? (isChat ? 'AI 创作已完成，点击查看记录与成片' : '成片已就绪，点击预览与入库')
+                          ? (isChat ? 'AI 创作已完成，点击查看素材与成片' : '成片已就绪，点击预览与入库')
                           : isFailed
                             ? '执行异常，点击查看详情'
-                            : isDraft
-                              ? (item.chatTask?.stageText || item.renderResult?.subStep || `草稿 · 第 ${item.wizardStep || 2} 步，点击继续`)
-                              : '等待确认下一步'
-                      const modePrefix = isChat ? 'AI 对话' : '模板'
+                            : isSavedPending
+                              ? '任务配置与提示词已保存，点击查看或派单给 AI'
+                              : isDraft
+                                ? (item.chatTask?.stageText || item.renderResult?.subStep || `草稿 · 第 ${item.wizardStep || 2} 步，点击继续`)
+                                : '等待确认下一步'
+                      const modePrefix = isPostEdit ? '口播精修' : isChat ? 'AI 对话' : '模板'
                       const avatarOrFmt = isChat
                         ? (item.chatTask?.formatLabel || item.chatTask?.avatarName || '')
                         : (item.directorPlan?.avatarName || '')
@@ -4363,11 +4371,12 @@ export function DigitalHumanPanel({ sendToChat, askAi, onOpenSettings }: { sendT
                             <span
                               className={`${css.qbTaskStatusPill} ${isRunning ? css.qbTaskStatusRunning : isDone ? css.qbTaskStatusDone : isFailed ? css.qbTaskStatusFailed : css.qbTaskStatusWait}`}
                             >
-                              {isRunning ? (isChat ? `AI 创作中 ${pct}%` : `生成中 ${pct}%`) : isDone ? '已完成' : isFailed ? '失败' : isDraft ? `第 ${item.wizardStep || 2} 步` : '待处理'}
+                              {isRunning ? (isChat ? `AI 创作中 ${pct}%` : `生成中 ${pct}%`) : isDone ? '已完成' : isFailed ? '失败' : isSavedPending ? '待派单' : isDraft ? `第 ${item.wizardStep || 2} 步` : '待处理'}
                             </span>
                           </div>
                           <div className={css.qbTaskCardMeta}>
                             {avatarOrFmt ? `${avatarOrFmt} · ` : ''}
+                            {artCount > 0 ? `已产出 ${artCount} 项素材 · ` : ''}
                             {sub}
                           </div>
                           {isRunning && (

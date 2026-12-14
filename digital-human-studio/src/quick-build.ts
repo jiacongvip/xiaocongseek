@@ -296,6 +296,16 @@ export interface QuickBuildChatLogItem {
   status?: 'running' | 'done' | 'failed' | 'info'
 }
 
+export interface QuickBuildChatArtifact {
+  id: string
+  kind: 'avatar' | 'voice' | 'visual' | 'broll' | 'subtitle' | 'video' | 'other'
+  label: string
+  path?: string
+  url?: string
+  note?: string
+  at: number
+}
+
 export interface QuickBuildChatTaskState {
   format: 'dh_anim' | 'pure_anim' | 'dh_only' | 'auto_mix' | 'post_edit'
   formatLabel: string
@@ -319,6 +329,8 @@ export interface QuickBuildChatTaskState {
   stageText?: string
   progress?: number
   logs?: QuickBuildChatLogItem[]
+  artifacts?: QuickBuildChatArtifact[]
+  postEditConfig?: Record<string, unknown>
   outputVideoPath?: string
   outputWorkId?: string
 }
@@ -490,12 +502,49 @@ const STEP_META: Array<{ index: number; key: QuickBuildStepKey; title: string; s
 
 let globalChatTaskReporter: ((input: Record<string, unknown>) => { ok: boolean; run?: QuickBuildRun; error?: string }) | null = null
 let globalChatTaskContextReader: (() => QuickBuildRun | null) | null = null
+let globalChatTaskLookupById: ((runId: string) => QuickBuildRun | null) | null = null
 
 export function reportQuickBuildChatTaskProgress(input: Record<string, unknown>): { ok: boolean; run?: QuickBuildRun; error?: string } {
   if (!globalChatTaskReporter) {
     return { ok: false, error: '快速构建任务服务尚未初始化' }
   }
   return globalChatTaskReporter(input)
+}
+
+export function getQuickBuildChatTaskDetail(runId?: string): {
+  ok: boolean
+  task?: {
+    runId: string
+    spaceId: string
+    companyName: string
+    status: QuickBuildRun['status']
+    topicInput: string
+    updatedAt: number
+    chatTask?: QuickBuildChatTaskState
+    versions: QuickBuildRun['versions']
+  }
+  error?: string
+} {
+  const id = String(runId || '').trim()
+  const run = id
+    ? (globalChatTaskLookupById ? globalChatTaskLookupById(id) : null)
+    : (globalChatTaskContextReader ? globalChatTaskContextReader() : null)
+  if (!run) {
+    return { ok: false, error: id ? `找不到任务 ${id}` : '当前没有进行中的创作任务' }
+  }
+  return {
+    ok: true,
+    task: {
+      runId: run.id,
+      spaceId: run.spaceId,
+      companyName: run.companyName,
+      status: run.status,
+      topicInput: run.topicInput,
+      updatedAt: run.updatedAt,
+      chatTask: run.chatTask,
+      versions: run.versions,
+    },
+  }
 }
 
 export function getActiveChatTaskSystemContext(): string {
@@ -513,10 +562,11 @@ export function getActiveChatTaskSystemContext(): string {
       '【当前关联的后台创作任务上下文（自动注入）】',
       `- 任务 ID（runId）：${active.id}`,
       `- 公司空间（spaceId）：${active.spaceId}（${active.companyName || '默认'}）`,
-      ...(ct?.format ? [`- 指定视频形态：${ct.format}`] : []),
+      ...(ct?.format ? [`- 指定视频形态：${ct.format}（${ct.formatLabel || ct.format}）`] : []),
       ...(ct?.avatarId ? [`- 指定数字人资产：${ct.avatarName || ''}（avatarId: ${ct.avatarId}${ct.modelTier ? `, 模型档位: ${ct.modelTier}` : ''}）`] : []),
       ...(ct?.voiceId ? [`- 指定配音资产：${ct.voiceName || ''}（voiceId: ${ct.voiceId}${ct.voiceEngine ? `, 引擎: ${ct.voiceEngine}` : ''}${ct.voiceSpeed ? `, 语速: ${ct.voiceSpeed}x` : ''}）`] : []),
-      `- 进度回写规则：每推进一个关键节点（分镜方案已出 / 配音完成 / 数字人或动画渲染中 / 最终成片已合成入库），静默调用 dh_toolbox(action="report_task", input={ runId: "${active.id}", stage, detail, progress, status: "running|awaiting_review|completed|failed", outputVideoPath }) 同步到左侧后台任务栏。`,
+      `- 读取任务完整明细：用户的全部选配参数、完整需求说明（promptSent）、校对后的逐字稿、金句/删减标记及辅助素材路径均已写入该任务，请先调用 dh_toolbox(action="get_task", input={ runId: "${active.id}" }) 读取后再制定方案或执行。`,
+      `- 进度与素材回写规则：每完成一个阶段或产出任意中间/最终素材（数字人素材 avatar / 配音音频 voice / 画面与动画卡 visual / 空镜与实拍 broll / 字幕 subtitle / 最终成片 video），静默调用 dh_toolbox(action="report_task", input={ runId: "${active.id}", stage, detail, progress, status: "running|awaiting_review|completed|failed", artifacts: [{ kind, label, path, note }], outputVideoPath }) 同步到任务看板，让用户在任务页直接预览所有素材。`,
     )
   }
   return lines.join('\n')
@@ -4606,9 +4656,49 @@ export function registerQuickBuildRoutes(deps: {
             status: nextStatus === 'completed' ? 'done' : nextStatus === 'failed' ? 'failed' : nextStatus === 'awaiting_review' ? 'info' : 'running',
           })
         }
+        const nextArtifacts: QuickBuildChatArtifact[] = Array.isArray(prevTask.artifacts) ? [...prevTask.artifacts] : []
+        const rawArtifacts = Array.isArray(input?.artifacts) ? (input.artifacts as Array<Record<string, unknown>>) : []
+        const allowedKinds = new Set(['avatar', 'voice', 'visual', 'broll', 'subtitle', 'video', 'other'])
+        const upsertArtifact = (item: { kind?: string; label?: string; path?: string; url?: string; note?: string }) => {
+          const p = String(item.path || '').trim()
+          const u = String(item.url || '').trim()
+          const lbl = String(item.label || '').trim()
+          if (!lbl && !p && !u) return
+          const kind = (allowedKinds.has(String(item.kind || '')) ? String(item.kind) : 'other') as QuickBuildChatArtifact['kind']
+          const key = p || u || `${kind}:${lbl}`
+          const existingIdx = nextArtifacts.findIndex(a => (a.path || a.url || `${a.kind}:${a.label}`) === key)
+          const entry: QuickBuildChatArtifact = {
+            id: existingIdx >= 0 ? nextArtifacts[existingIdx].id : `art-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`,
+            kind,
+            label: lbl || (p ? basename(p) : '任务素材'),
+            ...(p ? { path: p } : {}),
+            ...(u ? { url: u } : {}),
+            ...(item.note ? { note: String(item.note).trim() } : {}),
+            at: Date.now(),
+          }
+          if (existingIdx >= 0) nextArtifacts[existingIdx] = entry
+          else nextArtifacts.push(entry)
+        }
+        for (const ra of rawArtifacts) {
+          if (ra && typeof ra === 'object') {
+            upsertArtifact({
+              kind: String(ra.kind || ''),
+              label: String(ra.label || ra.name || ''),
+              path: String(ra.path || ra.filePath || ''),
+              url: String(ra.url || ''),
+              note: String(ra.note || ra.detail || ''),
+            })
+          }
+        }
         const outputVideoPath = String(input?.outputVideoPath || '').trim()
         const outputWorkId = String(input?.outputWorkId || '').trim()
         if (outputVideoPath && existsSync(outputVideoPath)) {
+          upsertArtifact({
+            kind: 'video',
+            label: stage || '最终成片',
+            path: outputVideoPath,
+            note: detail || undefined,
+          })
           const existsVer = run.versions.find(v => v.filePath === outputVideoPath)
           if (!existsVer) {
             const verTag = `v${run.versions.length + 1}`
@@ -4642,6 +4732,7 @@ export function registerQuickBuildRoutes(deps: {
           stageText: stage || prevTask.stageText || '主 AI 正在创作中…',
           progress: nextPct,
           logs: nextLogs.slice(-40),
+          artifacts: nextArtifacts.slice(-40),
           ...(outputVideoPath ? { outputVideoPath } : {}),
           ...(outputWorkId ? { outputWorkId } : {}),
         }
@@ -4649,6 +4740,7 @@ export function registerQuickBuildRoutes(deps: {
         return { ok: true, run }
       }
       globalChatTaskReporter = applyChatTaskUpdate
+      globalChatTaskLookupById = (id: string) => getRunById(id)
       globalChatTaskContextReader = () => {
         const cutoff = Date.now() - 3 * 60 * 60 * 1000
         const seen = new Map<string, QuickBuildRun>()
@@ -4663,6 +4755,61 @@ export function registerQuickBuildRoutes(deps: {
           .sort((a: QuickBuildRun, b: QuickBuildRun) => Number(b.updatedAt || 0) - Number(a.updatedAt || 0))
         return candidates[0] || null
       }
+
+      register('/digital-human-studio/quick-build/chat-task/detail', async (req, res) => {
+        res.setHeader?.('cache-control', 'no-store')
+        try {
+          const url = new URL(String(req.url || '/'), `http://${req.headers.host || '127.0.0.1'}`)
+          const runId = String(url.searchParams.get('runId') || '').trim()
+          const detailRes = getQuickBuildChatTaskDetail(runId || undefined)
+          if (!detailRes.ok) {
+            sendJson(res, 404, { success: false, error: detailRes.error || '未找到任务' })
+            return
+          }
+          sendJson(res, 200, { success: true, task: detailRes.task })
+        } catch (e: any) {
+          sendJson(res, 500, { success: false, error: e?.message || '读取任务明细失败' })
+        }
+      })
+
+      register('/digital-human-studio/quick-build/chat-task/artifact-file', async (req, res) => {
+        try {
+          const url = new URL(String(req.url || '/'), `http://${req.headers.host || '127.0.0.1'}`)
+          const runId = String(url.searchParams.get('runId') || '').trim()
+          const artifactId = String(url.searchParams.get('artifactId') || '').trim()
+          const run = runId ? getRunById(runId) : null
+          const art = run?.chatTask?.artifacts?.find(a => a.id === artifactId)
+          if (!art?.path || !existsSync(art.path)) {
+            sendJson(res, 404, { success: false, error: '素材文件不存在' })
+            return
+          }
+          const ext = extname(art.path).toLowerCase()
+          const mimeMap: Record<string, string> = {
+            '.mp4': 'video/mp4',
+            '.mov': 'video/quicktime',
+            '.m4v': 'video/x-m4v',
+            '.webm': 'video/webm',
+            '.mp3': 'audio/mpeg',
+            '.wav': 'audio/wav',
+            '.m4a': 'audio/mp4',
+            '.aac': 'audio/aac',
+            '.ogg': 'audio/ogg',
+            '.jpg': 'image/jpeg',
+            '.jpeg': 'image/jpeg',
+            '.png': 'image/png',
+            '.webp': 'image/webp',
+            '.gif': 'image/gif',
+            '.srt': 'text/plain; charset=utf-8',
+            '.ass': 'text/plain; charset=utf-8',
+          }
+          res.setHeader?.('content-type', mimeMap[ext] || 'application/octet-stream')
+          res.setHeader?.('cache-control', 'private, max-age=300')
+          res.statusCode = 200
+          res.end(readFileSync(art.path))
+        } catch {
+          sendJson(res, 500, { success: false, error: '读取素材文件失败' })
+        }
+      })
 
       return register('/digital-human-studio/quick-build/chat-task/update', async (req, res) => {
         res.setHeader?.('cache-control', 'no-store')

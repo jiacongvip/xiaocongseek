@@ -5936,9 +5936,19 @@ export async function apply(ctx: Context) {
               return /timeout|aborted|timed?\s*out|504|502|524|socket|fetch failed|超时/i.test(msg)
             }
 
+            const isAssetLevelTtsError = (err: any): boolean => {
+              const code = String(err?.code || '').trim().toUpperCase()
+              return code === 'ASSET_RECLONING'
+                || code === 'ASSET_RECLONE_FAILED'
+                || code === 'ASSET_LEGACY_NO_SOURCE'
+                || code === 'ASSET_NOT_FOUND'
+                || code === 'ASSET_CHANNEL_UNAVAILABLE'
+            }
+
+            let recloneWaited = false
             const callTtsWithRetry = async (chunkText: string, chunkIdx: number, timeoutMs = 75_000): Promise<string> => {
               let lastErr: any
-              for (let attempt = 0; attempt < 2; attempt++) {
+              for (let attempt = 0; attempt < 3; attempt++) {
                 const t0 = Date.now()
                 try {
                   const p = await digitalHumanRequest('POST', '/v1/xiaocong/digital-human/tts', {
@@ -5956,6 +5966,15 @@ export async function apply(ctx: Context) {
                 } catch (err: any) {
                   lastErr = err
                   appendTtsLog({ event: 'chunk_err', engine: 'niwa', chunkIdx, attempt, len: chunkText.length, voiceId, modelType, elapsedMs: Date.now() - t0, error: String(err?.message || err) })
+                  const errCode = String(err?.code || '').trim().toUpperCase()
+                  const recloneAssetId = String(err?.asset_id || (/^ast_v_/i.test(voiceId) ? voiceId : '')).trim()
+                  if (errCode === 'ASSET_RECLONING' && recloneAssetId && !recloneWaited) {
+                    recloneWaited = true
+                    appendTtsLog({ event: 'voice_reclone_wait', engine: 'niwa', voiceId, assetId: recloneAssetId })
+                    await waitForVoiceBindingReady(recloneAssetId)
+                    appendTtsLog({ event: 'voice_reclone_ready', engine: 'niwa', voiceId, assetId: recloneAssetId })
+                    continue
+                  }
                   if (attempt === 0 && isRetryableTtsError(err)) {
                     await sleep(1000)
                     continue
@@ -5974,6 +5993,7 @@ export async function apply(ctx: Context) {
               clip = await downloadNarrationAudio(audioUrl, narrationDir)
               appendTtsLog({ event: 'tts_done', engine: 'niwa', textLen: text.length, voiceId, modelType, chunks: 1, totalMs: Date.now() - ttsReqStart, duration: clip.duration })
             } catch (singleErr: any) {
+              if (isAssetLevelTtsError(singleErr)) throw singleErr
               const fallbackChunks = text.length > 130 && ffmpegForSplit ? splitTtsChunks(text, 110) : []
               if (fallbackChunks.length <= 1 || !ffmpegForSplit) throw singleErr
               appendTtsLog({ event: 'tts_fallback_split', engine: 'niwa', textLen: text.length, chunks: fallbackChunks.length, reason: String(singleErr?.message || singleErr) })

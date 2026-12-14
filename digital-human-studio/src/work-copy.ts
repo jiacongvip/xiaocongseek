@@ -569,19 +569,28 @@ export function extractJson(text: string): any {
   candidates.push(raw)
 
   for (const body of candidates) {
-    const start = body.indexOf('{')
-    const end = body.lastIndexOf('}')
-    if (start < 0 || end <= start) continue
-    const slice = body.slice(start, end + 1)
-    const variants = [
-      slice,
-      escapeRawNewlinesInJsonStrings(slice),
-      escapeRawNewlinesInJsonStrings(slice).replace(/,\s*([}\]])/g, '$1'),
-    ]
-    for (const v of variants) {
-      try {
-        return JSON.parse(v)
-      } catch { /* try next */ }
+    const objStart = body.indexOf('{')
+    const objEnd = body.lastIndexOf('}')
+    const arrStart = body.indexOf('[')
+    const arrEnd = body.lastIndexOf(']')
+    const slices: string[] = []
+    if (arrStart >= 0 && arrEnd > arrStart && (objStart < 0 || arrStart < objStart)) {
+      slices.push(body.slice(arrStart, arrEnd + 1))
+    }
+    if (objStart >= 0 && objEnd > objStart) {
+      slices.push(body.slice(objStart, objEnd + 1))
+    }
+    for (const slice of slices) {
+      const variants = [
+        slice,
+        escapeRawNewlinesInJsonStrings(slice),
+        escapeRawNewlinesInJsonStrings(slice).replace(/,\s*([}\]])/g, '$1'),
+      ]
+      for (const v of variants) {
+        try {
+          return JSON.parse(v)
+        } catch { /* try next */ }
+      }
     }
   }
   return null

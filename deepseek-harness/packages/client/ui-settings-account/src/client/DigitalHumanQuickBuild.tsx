@@ -1072,6 +1072,9 @@ export function DigitalHumanQuickBuild({
   const [chatLaunchedNotice, setChatLaunchedNotice] = useState<boolean>(false)
   const [draftRunId, setDraftRunId] = useState<string>('')
   const [chatTaskRefreshing, setChatTaskRefreshing] = useState<boolean>(false)
+  const [chatTaskSpecOpen, setChatTaskSpecOpen] = useState<boolean>(false)
+  const [chatTaskPromptTab, setChatTaskPromptTab] = useState<'internal' | 'external'>('internal')
+  const [chatTaskSaving, setChatTaskSaving] = useState<boolean>(false)
 
   // AI Director catalog & Step 3 lightweight override
   const [catalog, setCatalog] = useState<QuickBuildCatalog | null>(null)
@@ -1277,8 +1280,9 @@ export function DigitalHumanQuickBuild({
           if (loaded.spaceId) setSelectedSpaceId(loaded.spaceId)
           if (loaded.runMode === 'chat') {
             const ct = loaded.chatTask
-            setMode('chat')
-            if (ct?.format) setChatLaunchFormat(ct.format)
+            const isPostEdit = ct?.format === 'post_edit'
+            setMode(isPostEdit ? 'post_edit' : 'chat')
+            if (ct?.format && !isPostEdit) setChatLaunchFormat(ct.format)
             if (typeof ct?.idea === 'string') setChatLaunchIdea(ct.idea)
             if (typeof ct?.refText === 'string') setDirectorRefText(ct.refText)
             if (ct?.avatarId) setDirectorAvatarId(ct.avatarId)
@@ -1295,10 +1299,16 @@ export function DigitalHumanQuickBuild({
             if (loaded.spaceId) void reloadCatalog(loaded.spaceId)
             if (ct?.launchedAt) {
               setChatLaunchedNotice(true)
+              setChatTaskSpecOpen(false)
+              setWizardStep(7)
+            } else if (ct?.promptSent || Number(loaded.wizardStep || 0) >= 7) {
+              setChatLaunchedNotice(false)
+              setChatTaskPromptTab('internal')
+              setChatTaskSpecOpen(true)
               setWizardStep(7)
             } else {
               const targetStep = Math.max(2, Math.min(6, Number(loaded.wizardStep || 3))) as 2 | 3 | 4 | 5 | 6
-              if (targetStep === 6) void loadVoiceoverAssets()
+              if (targetStep === 6 && !isPostEdit) void loadVoiceoverAssets()
               setWizardStep(targetStep)
             }
           } else {
@@ -4410,7 +4420,7 @@ ${extraMcpLines.join('\n')}` : ''}`
       if (res.ok && data?.success && data?.run) {
         const saved = data.run as QuickBuildRun
         if (saved.id && saved.id !== draftRunId) setDraftRunId(saved.id)
-        if (opts?.action === 'launch_chat') setRun(saved)
+        if (opts?.action === 'launch_chat' || opts?.promptSent || Number(opts?.wizardStep || 0) >= 7) setRun(saved)
         onTaskUpdated?.()
         return saved
       }
@@ -4434,7 +4444,8 @@ ${extraMcpLines.join('\n')}` : ''}`
     }
   }
 
-  const buildChatLaunchPrompt = (forExternal = false, _overrideRunId?: string) => {
+  const buildChatLaunchPrompt = (forExternal = false, overrideRunId?: string) => {
+    const targetRunId = String(overrideRunId || run?.id || draftRunId || '').trim()
     const formatMap: Record<'dh_anim' | 'pure_anim' | 'dh_only' | 'auto_mix', { label: string; instruction: string }> = {
       dh_anim: {
         label: '数字人 + 动画风格讲解',
@@ -4470,6 +4481,7 @@ ${extraMcpLines.join('\n')}` : ''}`
     const voiceDesc = `${voiceName}（语速 ${voiceoverSpeed.toFixed(1)}x，${pickedEmotion?.name || '自然'}）`
 
     const specLines = [
+      ...(targetRunId ? [`关联任务 ID：${targetRunId}`] : []),
       `所属公司：${cName}`,
       `视频形态：${fmt.label} — ${fmt.instruction}`,
       `目标时长：${durMap[chatLaunchDuration]}`,
@@ -4480,33 +4492,69 @@ ${extraMcpLines.join('\n')}` : ''}`
       `协作方式：${chatLaunchConfirmFirst ? '先给我看简明分镜方案（每镜画面形态、时长与口播台词），我确认后再开始生成并合成成片。' : '直接按以上方向开始策划、配音、生成画面并合成完整竖屏成片。'}`,
     ]
 
+    const reportSpec = targetRunId
+      ? `【任务读取与进度/成片回写】\n- 读取完整任务明细：调用 dh_toolbox(action="get_task", input={ runId: "${targetRunId}" })\n- 更新进度与汇报素材：每完成一个节点或产出配音(voice)、数字人(avatar)、动画卡/画面(visual)、空镜(broll)、字幕(subtitle)时，调用 dh_toolbox(action="report_task", input={ runId: "${targetRunId}", stage, detail, progress, status: "running", artifacts: [{ kind, label, path, note }] })\n- 回写最终成片：成片合成完成后，调用 dh_toolbox(action="report_task", input={ runId: "${targetRunId}", stage: "成片已完成", progress: 100, status: "completed", outputVideoPath: "<最终成片本地路径>", artifacts: [{ kind: "video", label: "最终成片", path: "<最终成片本地路径>" }] })`
+      : ''
+
     const baseBlock = [
       `帮我制作一条短视频：`,
       ideaTxt,
       specLines.map(l => `- ${l}`).join('\n'),
       directorRefText.trim() ? `参考文案 / 素材：\n${directorRefText.trim()}` : '',
+      reportSpec,
     ].filter(Boolean).join('\n\n')
 
     if (forExternal) {
-      return `${baseBlock}\n\n你已接入本机 Xiaocongseek（小葱）全流程视频创作与发布 MCP 服务（服务名：xiaocongseek，地址：http://127.0.0.1:18846/api/v1/mcp）。请先调用 xiaocong_task_guide(format="${chatLaunchFormat}") 获取本次任务所需的精简工具清单、资产上下文与制作规范，再按清单直接完成以上创作。`
+      return `${baseBlock}\n\n你已接入本机 Xiaocongseek（小葱）全流程视频创作与发布 MCP 服务（服务名：xiaocongseek，地址：http://127.0.0.1:18846/api/v1/mcp）。请先调用 xiaocong_task_guide(format="${chatLaunchFormat}") 获取精简工具清单与制作规范，并严格按上方关联任务 ID（${targetRunId || '当前任务'}）读取明细、同步进度素材并回写最终成片。`
     }
     return baseBlock
   }
 
+  const handleSaveChatTask = async () => {
+    if (!selectedCompany) {
+      setError('请先选择公司空间')
+      return
+    }
+    setChatTaskSaving(true)
+    setError('')
+    try {
+      const initial = await upsertDraftRun({ mode: 'chat', wizardStep: 7, action: 'save' })
+      const finalRunId = initial?.id || draftRunId || ''
+      const compiled = buildChatLaunchPrompt(false, finalRunId)
+      const saved = await upsertDraftRun({ mode: 'chat', wizardStep: 7, action: 'save', promptSent: compiled })
+      if (saved) setRun(saved)
+      setChatTaskPromptTab('internal')
+      setChatTaskSpecOpen(true)
+      setWizardStep(7)
+    } finally {
+      setChatTaskSaving(false)
+    }
+  }
+
   const handleLaunchMainAiChat = async () => {
     if (!onAskAi || !selectedCompany) {
-      setError('当前环境未挂载主 AI 对话入口，可点击右侧按钮复制提示词使用')
+      setError('当前环境未挂载主 AI 对话入口，可点击左侧按钮复制提示词使用')
       return
     }
     const launched = await upsertDraftRun({ mode: 'chat', wizardStep: 7, action: 'launch_chat' })
     const finalRunId = launched?.id || draftRunId || ''
     const compiled = buildChatLaunchPrompt(false, finalRunId)
     if (finalRunId) {
-      void upsertDraftRun({ mode: 'chat', wizardStep: 7, action: 'save', promptSent: compiled })
+      const saved = await upsertDraftRun({ mode: 'chat', wizardStep: 7, action: 'save', promptSent: compiled })
+      if (saved) setRun(saved)
     }
+    const fmtName = chatLaunchFormat === 'dh_anim'
+      ? '数字人 + 动画风格讲解'
+      : chatLaunchFormat === 'pure_anim'
+        ? '纯动画风格讲解'
+        : chatLaunchFormat === 'dh_only'
+          ? '纯数字人口播'
+          : '自由混剪'
+    const shortDispatch = `请执行我刚为「${selectedCompany.name}」创建的视频创作任务（任务 ID：${finalRunId || '当前任务'}，形态：${fmtName}${chatLaunchIdea.trim() ? `，主题：${chatLaunchIdea.trim().slice(0, 40)}` : ''}）。请先调用 dh_toolbox(action="get_task", input={ runId: "${finalRunId}" }) 读取我的全部配置和明细，再${chatLaunchConfirmFirst ? '给我看简明分镜方案确认后开始制作' : '直接开始制作'}；每产出配音、数字人、动画卡/画面或最终成片，请务必调用 dh_toolbox(action="report_task", input={ runId: "${finalRunId}", stage, detail, progress, status, artifacts, outputVideoPath }) 实时同步进度、素材与成片到该任务中。`
     setChatLaunchedNotice(true)
+    setChatTaskSpecOpen(false)
     setWizardStep(7)
-    onAskAi(compiled, selectedCompany.id)
+    onAskAi(shortDispatch, selectedCompany.id)
   }
 
   // Render universal inline revision panel
@@ -6670,7 +6718,8 @@ ${extraMcpLines.join('\n')}` : ''}`
                 [4, '4 删废话与标重点'],
                 [5, '5 选字幕与画面'],
                 [6, '6 派单给 AI'],
-              ] as Array<[1 | 2 | 3 | 4 | 5 | 6, string]>)
+                ...((wizardStep === 7 || run?.chatTask?.launchedAt || run?.chatTask?.promptSent) ? ([[7, '7 任务与素材']] as Array<[7, string]>) : []),
+              ] as Array<[1 | 2 | 3 | 4 | 5 | 6 | 7, string]>)
             : mode === 'chat'
             ? (chatLaunchFormat === 'pure_anim'
                 ? ([
@@ -6678,8 +6727,8 @@ ${extraMcpLines.join('\n')}` : ''}`
                     [2, '2 选方式'],
                     [3, '3 选形态'],
                     [4, '4 说想法'],
-                    [6, '5 配音与启动'],
-                    ...((wizardStep === 7 || run?.chatTask?.launchedAt) ? ([[7, '6 任务进度']] as Array<[7, string]>) : []),
+                    [6, '5 配音与参数'],
+                    ...((wizardStep === 7 || run?.chatTask?.launchedAt || run?.chatTask?.promptSent) ? ([[7, '6 任务与素材']] as Array<[7, string]>) : []),
                   ] as Array<[1 | 2 | 3 | 4 | 5 | 6 | 7, string]>)
                 : ([
                     [1, '1 选公司'],
@@ -6687,8 +6736,8 @@ ${extraMcpLines.join('\n')}` : ''}`
                     [3, '3 选形态'],
                     [4, '4 说想法'],
                     [5, '5 选数字人'],
-                    [6, '6 配音与启动'],
-                    ...((wizardStep === 7 || run?.chatTask?.launchedAt) ? ([[7, '7 任务进度']] as Array<[7, string]>) : []),
+                    [6, '6 配音与参数'],
+                    ...((wizardStep === 7 || run?.chatTask?.launchedAt || run?.chatTask?.promptSent) ? ([[7, '7 任务与素材']] as Array<[7, string]>) : []),
                   ] as Array<[1 | 2 | 3 | 4 | 5 | 6 | 7, string]>))
             : ([
                 [1, '1 选公司'],
@@ -7081,8 +7130,8 @@ ${extraMcpLines.join('\n')}` : ''}`
         </>
       )}
 
-      {/* POST-EDIT MODE (Steps 3~6 map to 1~4) */}
-      {wizardStep >= 3 && mode === 'post_edit' && selectedCompany && (
+      {/* POST-EDIT MODE (Steps 3~6 map to 1~4; Step 7 uses unified Task & Assets Board) */}
+      {wizardStep >= 3 && wizardStep <= 6 && mode === 'post_edit' && selectedCompany && (
         <TalkingHeadPostEdit
           companyId={selectedCompany.id}
           companyName={selectedCompany.name}
@@ -7091,6 +7140,11 @@ ${extraMcpLines.join('\n')}` : ''}`
           onBackToMode={() => setWizardStep(2)}
           onAskAi={onAskAi}
           onTaskUpdated={onTaskUpdated}
+          onTaskLaunched={launchedRun => {
+            setRun(launchedRun)
+            setDraftRunId(launchedRun.id)
+            setWizardStep(7)
+          }}
           onOpenPublicAssets={onOpenPublicAssets}
         />
       )}
@@ -10016,7 +10070,7 @@ ${extraMcpLines.join('\n')}` : ''}`
       })()}
 
       {/* STEP 7: Post-Edit Template Studio (Style Wall / Progress / Result) */}
-      {wizardStep === 7 && run && (() => {
+      {wizardStep === 7 && mode === 'template' && run && (() => {
         const filteredStyles = editStyles.filter(s => {
           if (postEditFilter === 'lite') return s.tier === '简易'
           if (postEditFilter === 'pro') return s.tier === '精致'
@@ -10823,7 +10877,7 @@ ${extraMcpLines.join('\n')}` : ''}`
       })()}
 
       {/* STEP 8: 标题与封面 */}
-      {wizardStep === 8 && (() => {
+      {wizardStep === 8 && mode === 'template' && (() => {
         const activeStyle = coverStyles.find(s => s.id === selectedCoverStyleId) || coverStyles[0]
         const lines = coverTitleText.split(/\n/).map(s => s.trim()).filter(Boolean)
         const mainHeadline = (lines[0] || voiceoverTitle || run?.topicResult?.title || topicInput || '爆款口播封面标题').replace(/#\S+/g, '').trim()
@@ -12015,20 +12069,14 @@ ${extraMcpLines.join('\n')}` : ''}`
               <div className={css.footRight}>
                 <button
                   type="button"
-                  className={css.btnGhost}
-                  onClick={() => { void copyText(buildChatLaunchPrompt(true), '外部 AI 提示词（含 MCP 文档）') }}
-                >
-                  复制给外部 AI（豆包 / WorkBuddy）
-                </button>
-                <button
-                  type="button"
                   className={css.chatLaunchPrimaryBtn}
+                  disabled={chatTaskSaving}
                   onClick={() => {
                     stopVoicePreview()
-                    void handleLaunchMainAiChat()
+                    void handleSaveChatTask()
                   }}
                 >
-                  ✦ 启动主 AI 对话开始创作 →
+                  {chatTaskSaving ? '正在保存任务配置…' : '保存配置，生成任务 →'}
                 </button>
               </div>
             </div>
@@ -12036,44 +12084,64 @@ ${extraMcpLines.join('\n')}` : ''}`
         )
       })()}
 
-      {/* STEP 7B (Chat Mode): AI 对话任务实时进度与记录看板 */}
-      {wizardStep === 7 && mode === 'chat' && (() => {
+      {/* STEP 7B (Chat & Post-Edit Mode): 任务明细确认、派单与 AI 汇报素材看板 */}
+      {wizardStep === 7 && (mode === 'chat' || mode === 'post_edit') && (() => {
         const ct = run?.chatTask
-        const status = run?.status || 'running'
+        const status = run?.status || 'idle'
         const isRunning = status === 'running'
         const isDone = status === 'completed'
         const isFailed = status === 'failed'
+        const isLaunched = Boolean(ct?.launchedAt || isRunning || isDone || isFailed)
         const pct = isDone ? 100 : Math.min(99, Math.max(0, Math.round(Number(ct?.progress ?? run?.renderResult?.progress ?? 15))))
-        const stageText = ct?.stageText || run?.renderResult?.subStep || '已发送给主 AI 对话，等待 AI 推进…'
+        const stageText = ct?.stageText || run?.renderResult?.subStep || '已发送给主 AI 对话，等待 AI 读取任务并推进…'
         const logs = Array.isArray(ct?.logs) ? ct!.logs! : []
+        const artifacts = Array.isArray(ct?.artifacts) ? ct!.artifacts! : []
+        const peCfg = (ct?.postEditConfig && typeof ct.postEditConfig === 'object') ? (ct.postEditConfig as any) : null
         const latestVer = run?.versions?.length ? run.versions[run.versions.length - 1] : null
         const videoUrl = latestVer && run?.id
           ? `/digital-human-studio/quick-build/video?runId=${encodeURIComponent(run.id)}&version=${encodeURIComponent(latestVer.version)}&t=${latestVer.createdAt}`
           : ''
         const fmtLabel = ct?.formatLabel || (
-          chatLaunchFormat === 'dh_anim' ? '数字人 + 动画风格讲解'
-            : chatLaunchFormat === 'pure_anim' ? '纯动画风格讲解'
-              : chatLaunchFormat === 'dh_only' ? '纯数字人口播'
-                : '自由混剪 / AI 自动决定'
+          ct?.format === 'post_edit' || mode === 'post_edit' ? '口播原片 AI 精修'
+            : chatLaunchFormat === 'dh_anim' ? '数字人 + 动画风格讲解'
+              : chatLaunchFormat === 'pure_anim' ? '纯动画风格讲解'
+                : chatLaunchFormat === 'dh_only' ? '纯数字人口播'
+                  : '自由混剪 / AI 自动决定'
         )
+        const internalPromptText = ct?.promptSent || (mode === 'chat' ? buildChatLaunchPrompt(false, run?.id || draftRunId) : '')
+        const externalPromptText = mode === 'chat' ? buildChatLaunchPrompt(true, run?.id || draftRunId) : internalPromptText
+        const activePromptText = (mode === 'chat' && chatTaskPromptTab === 'external') ? externalPromptText : internalPromptText
+        const artifactKindMeta: Record<string, { icon: string; name: string }> = {
+          avatar: { icon: '🧑‍💼', name: '数字人素材' },
+          voice: { icon: '🎙', name: '配音音频' },
+          visual: { icon: '🎬', name: '画面 / 动画卡' },
+          broll: { icon: '🖼', name: '空镜 / 实拍素材' },
+          subtitle: { icon: '💬', name: '字幕文件' },
+          video: { icon: '✅', name: '最终成片' },
+          other: { icon: '📎', name: '其他素材' },
+        }
         return (
           <>
             <div className={css.hero} style={{ display: 'flex', alignItems: 'flex-start', justifyContent: 'space-between', gap: 12, flexWrap: 'wrap' }}>
               <div>
-                <h1 className={css.heroTitle}>AI 对话任务进度</h1>
+                <h1 className={css.heroTitle}>{isLaunched ? 'AI 任务进度与素材' : '任务已生成 · 确认并派单给 AI'}</h1>
                 <p className={css.heroSub}>
-                  任务已同步至后台任务栏，主 AI 每推进一个节点都会自动回写到这里。
+                  {isLaunched
+                    ? '你的完整配置已保存在此任务中，AI 会直接读取任务明细执行，并把产出的配音、数字人、动画卡、空镜与成片实时汇报到这里。'
+                    : '你的全部配置与提示词已保存进当前任务中。你可以先核对或复制指令，再一键发给小葱 AI 自动制作；AI 产出的所有素材都会实时汇总在这里。'}
                 </p>
               </div>
               <div className={css.footRight}>
-                <button
-                  type="button"
-                  className={css.btnGhost}
-                  disabled={chatTaskRefreshing}
-                  onClick={() => { void refreshActiveChatRun() }}
-                >
-                  {chatTaskRefreshing ? '刷新中…' : '刷新进度'}
-                </button>
+                {isLaunched && (
+                  <button
+                    type="button"
+                    className={css.btnGhost}
+                    disabled={chatTaskRefreshing}
+                    onClick={() => { void refreshActiveChatRun() }}
+                  >
+                    {chatTaskRefreshing ? '刷新中…' : '刷新进度与素材'}
+                  </button>
+                )}
                 {onSuspendToBackground && (run?.id || draftRunId) && (
                   <button
                     type="button"
@@ -12090,45 +12158,242 @@ ${extraMcpLines.join('\n')}` : ''}`
               <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 12, flexWrap: 'wrap' }}>
                 <div style={{ display: 'flex', alignItems: 'center', gap: 10, minWidth: 0 }}>
                   <span className={`${css.badge} ${isDone ? css.badgeDone : isFailed ? css.badgeFailed : css.badgeReview}`}>
-                    {isRunning ? `AI 创作中 ${pct}%` : isDone ? '已完成' : isFailed ? '执行异常' : '待确认'}
+                    {isRunning ? `AI 执行中 ${pct}%` : isDone ? '已完成' : isFailed ? '执行异常' : !isLaunched ? '任务已保存 · 待派单' : '待确认'}
                   </span>
                   <strong style={{ fontSize: 15 }}>
-                    {ct?.idea || run?.topicInput || `${selectedCompany?.name || '当前公司'} · AI 对话视频任务`}
+                    {run?.topicInput || ct?.idea || `${selectedCompany?.name || '当前公司'} · AI 视频任务`}
                   </strong>
                 </div>
-                <span style={{ fontSize: 12, opacity: 0.65 }}>
-                  任务编号：{run?.id || draftRunId}
-                </span>
+                {isLaunched && internalPromptText && (
+                  <button
+                    type="button"
+                    className={css.linkBtn}
+                    onClick={() => setChatTaskSpecOpen(prev => !prev)}
+                  >
+                    {chatTaskSpecOpen ? '收起任务完整明细 ▴' : '查看任务完整提示词与明细 ▾'}
+                  </button>
+                )}
               </div>
 
-              <div className={css.stageProgressBox} style={{ marginTop: 4 }}>
-                <div className={css.stageProgressHead}>
-                  <span className={css.stageProgressTitle}>{stageText}</span>
-                  <span className={css.stageProgressPct}>{pct}%</span>
+              {isLaunched && (
+                <div className={css.stageProgressBox} style={{ marginTop: 4 }}>
+                  <div className={css.stageProgressHead}>
+                    <span className={css.stageProgressTitle}>{stageText}</span>
+                    <span className={css.stageProgressPct}>{pct}%</span>
+                  </div>
+                  <div className={css.progressTrack}>
+                    <div className={css.progressFill} style={{ width: `${Math.max(4, pct)}%` }} />
+                  </div>
                 </div>
-                <div className={css.progressTrack}>
-                  <div className={css.progressFill} style={{ width: `${Math.max(4, pct)}%` }} />
-                </div>
-              </div>
+              )}
 
+              {/* 任务已保存的配置摘要 */}
               <div className={css.summaryStrip} style={{ margin: 0 }}>
+                {(run?.id || draftRunId) && (
+                  <span className={css.summaryChip}>任务 ID：{run?.id || draftRunId}</span>
+                )}
                 <span className={css.summaryChip}>公司：{run?.companyName || selectedCompany?.name || '默认'}</span>
                 <span className={css.summaryChip}>形态：{fmtLabel}</span>
-                {ct?.format !== 'pure_anim' && (ct?.avatarName || directorActiveAvatar?.name) && (
-                  <span className={css.summaryChip}>
-                    数字人：{ct?.avatarName || directorActiveAvatar?.name}{ct?.modelTier ? ` · ${ct.modelTier}` : ''}
-                  </span>
+                {peCfg ? (
+                  <>
+                    {peCfg.sourceVideo?.fileName && (
+                      <span className={css.summaryChip}>原片：{peCfg.sourceVideo.fileName}</span>
+                    )}
+                    {peCfg.subtitleStyle?.name && (
+                      <span className={css.summaryChip}>字幕：{peCfg.subtitleStyle.name}</span>
+                    )}
+                    {peCfg.brandColor?.hex && (
+                      <span className={css.summaryChip}>品牌色：{peCfg.brandColor.name}</span>
+                    )}
+                    <span className={css.summaryChip}>
+                      画面增强：{[
+                        peCfg.visualSpices?.ai_anim ? '图表动画卡' : '',
+                        peCfg.visualSpices?.online_broll ? '线上空镜' : '',
+                        peCfg.visualSpices?.user_broll ? `自拍素材(${peCfg.brollFiles?.length || 0})` : '',
+                      ].filter(Boolean).join(' + ') || '全程真人出镜'}
+                    </span>
+                  </>
+                ) : (
+                  <>
+                    {ct?.format !== 'pure_anim' && (ct?.avatarName || directorActiveAvatar?.name) && (
+                      <span className={css.summaryChip}>
+                        数字人：{ct?.avatarName || directorActiveAvatar?.name}{ct?.modelTier ? ` · ${ct.modelTier}` : ''}
+                      </span>
+                    )}
+                    {(ct?.voiceName || directorActiveVoice?.name) && (
+                      <span className={css.summaryChip}>
+                        音色：{ct?.voiceName || directorActiveVoice?.name}{ct?.voiceSpeed ? ` · ${ct.voiceSpeed.toFixed(1)}x` : ''}
+                      </span>
+                    )}
+                  </>
                 )}
-                {(ct?.voiceName || directorActiveVoice?.name) && (
-                  <span className={css.summaryChip}>
-                    音色：{ct?.voiceName || directorActiveVoice?.name}{ct?.voiceSpeed ? ` · ${ct.voiceSpeed.toFixed(1)}x` : ''}
-                  </span>
+              </div>
+
+              {/* 任务里保存的完整提示词与配置明细（派单前默认展开，派单后可折叠查看） */}
+              {(!isLaunched || chatTaskSpecOpen) && activePromptText && (
+                <div
+                  style={{
+                    marginTop: 8,
+                    borderRadius: 12,
+                    border: '1px solid var(--qb-line, #e4e4e7)',
+                    background: 'var(--qb-surface, rgba(15,23,42,0.03))',
+                    overflow: 'hidden',
+                  }}
+                >
+                  <div
+                    style={{
+                      display: 'flex',
+                      alignItems: 'center',
+                      justifyContent: 'space-between',
+                      gap: 8,
+                      padding: '8px 12px',
+                      borderBottom: '1px solid var(--qb-line, #e4e4e7)',
+                      flexWrap: 'wrap',
+                    }}
+                  >
+                    <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+                      {mode === 'chat' ? (
+                        <>
+                          <button
+                            type="button"
+                            className={chatTaskPromptTab === 'internal' ? css.btnPrimary : css.btnGhost}
+                            style={{ padding: '4px 10px', fontSize: 12, minHeight: 28 }}
+                            onClick={() => setChatTaskPromptTab('internal')}
+                          >
+                            任务完整明细（内置 AI 自动读取）
+                          </button>
+                          <button
+                            type="button"
+                            className={chatTaskPromptTab === 'external' ? css.btnPrimary : css.btnGhost}
+                            style={{ padding: '4px 10px', fontSize: 12, minHeight: 28 }}
+                            onClick={() => setChatTaskPromptTab('external')}
+                          >
+                            外部 AI 指令（带 MCP）
+                          </button>
+                        </>
+                      ) : (
+                        <span style={{ fontSize: 12.5, fontWeight: 600 }}>任务完整提示词与明细</span>
+                      )}
+                    </div>
+                    <button
+                      type="button"
+                      className={css.btnGhost}
+                      style={{ padding: '4px 10px', fontSize: 12, minHeight: 28 }}
+                      onClick={() => {
+                        void copyText(
+                          activePromptText,
+                          chatTaskPromptTab === 'external' ? '外部 AI 指令（含 MCP）' : '任务完整提示词',
+                        )
+                      }}
+                    >
+                      复制指令
+                    </button>
+                  </div>
+                  <div
+                    style={{
+                      padding: '12px 14px',
+                      fontSize: 12.5,
+                      lineHeight: 1.65,
+                      whiteSpace: 'pre-wrap',
+                      maxHeight: isLaunched ? 280 : 340,
+                      overflowY: 'auto',
+                    }}
+                  >
+                    {activePromptText}
+                  </div>
+                </div>
+              )}
+
+              {/* AI 已汇报的素材资产面板（数字人 / 配音 / 画面与动画卡 / 空镜 / 字幕 / 成片） */}
+              <div style={{ display: 'flex', flexDirection: 'column', gap: 10, marginTop: 8 }}>
+                <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
+                  <span className={css.chatBindLabel}>AI 已汇报素材（{artifacts.length} 项）</span>
+                  <span style={{ fontSize: 11.5, opacity: 0.6 }}>数字人 · 配音 · 画面/动画卡 · 空镜 · 成片</span>
+                </div>
+                {artifacts.length === 0 ? (
+                  <div
+                    style={{
+                      fontSize: 12.5,
+                      opacity: 0.7,
+                      padding: '14px 16px',
+                      borderRadius: 11,
+                      border: '1px dashed var(--qb-line-strong, #d4d4d8)',
+                      background: 'var(--qb-surface, rgba(0,0,0,0.015))',
+                    }}
+                  >
+                    {isLaunched
+                      ? 'AI 产出配音音频、数字人画面、动画卡、空镜或成片后，会自动汇报并直接在这里预览。'
+                      : '派单给 AI 开始制作后，AI 产出的配音音频、数字人画面、动画卡、空镜或最终成片都会实时汇报并展示在这里。'}
+                  </div>
+                ) : (
+                  <div
+                    style={{
+                      display: 'grid',
+                      gridTemplateColumns: 'repeat(auto-fill, minmax(260px, 1fr))',
+                      gap: 12,
+                    }}
+                  >
+                    {[...artifacts].reverse().map(art => {
+                      const meta = artifactKindMeta[art.kind] || artifactKindMeta.other
+                      const mediaSrc = art.url
+                        ? art.url
+                        : (art.path && run?.id
+                            ? `/digital-human-studio/quick-build/chat-task/artifact-file?runId=${encodeURIComponent(run.id)}&artifactId=${encodeURIComponent(art.id)}&t=${art.at}`
+                            : '')
+                      const ext = String(art.path || art.url || '').toLowerCase()
+                      const isVideo = /\.(mp4|mov|webm|m4v)(\?|$)/.test(ext) || art.kind === 'video' || art.kind === 'avatar'
+                      const isAudio = /\.(mp3|wav|m4a|aac|ogg)(\?|$)/.test(ext) || art.kind === 'voice'
+                      const isImage = /\.(jpg|jpeg|png|webp|gif)(\?|$)/.test(ext)
+                      const t = new Date(art.at)
+                      const timeStr = `${String(t.getHours()).padStart(2, '0')}:${String(t.getMinutes()).padStart(2, '0')}`
+                      return (
+                        <div
+                          key={art.id}
+                          style={{
+                            display: 'flex',
+                            flexDirection: 'column',
+                            gap: 8,
+                            padding: '12px',
+                            borderRadius: 12,
+                            border: '1px solid var(--qb-line, #e4e4e7)',
+                            background: 'var(--qb-card, #ffffff)',
+                          }}
+                        >
+                          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
+                            <span style={{ fontSize: 12, fontWeight: 700 }}>
+                              {meta.icon} {meta.name}
+                            </span>
+                            <span style={{ fontSize: 11, opacity: 0.55 }}>{timeStr}</span>
+                          </div>
+                          <div style={{ fontSize: 13, fontWeight: 600, wordBreak: 'break-all' }}>{art.label}</div>
+                          {mediaSrc && isAudio && (
+                            <audio controls src={mediaSrc} style={{ width: '100%', height: 34 }} />
+                          )}
+                          {mediaSrc && isImage && (
+                            <img
+                              src={mediaSrc}
+                              alt={art.label}
+                              style={{ width: '100%', maxHeight: 180, objectFit: 'cover', borderRadius: 8 }}
+                            />
+                          )}
+                          {mediaSrc && isVideo && !isAudio && !isImage && (
+                            <video
+                              controls
+                              src={mediaSrc}
+                              style={{ width: '100%', maxHeight: 200, borderRadius: 8, background: '#09090b' }}
+                            />
+                          )}
+                          {art.note && <div style={{ fontSize: 12, opacity: 0.72 }}>{art.note}</div>}
+                        </div>
+                      )
+                    })}
+                  </div>
                 )}
               </div>
 
               {videoUrl && (
-                <div style={{ marginTop: 6, display: 'flex', flexDirection: 'column', gap: 10 }}>
-                  <div style={{ fontSize: 13, fontWeight: 600 }}>已生成视频预览（{latestVer?.label || latestVer?.version}）</div>
+                <div style={{ marginTop: 8, display: 'flex', flexDirection: 'column', gap: 10 }}>
+                  <div style={{ fontSize: 13, fontWeight: 600 }}>已生成最终成片预览（{latestVer?.label || latestVer?.version}）</div>
                   <video
                     controls
                     src={videoUrl}
@@ -12144,42 +12409,44 @@ ${extraMcpLines.join('\n')}` : ''}`
                 </div>
               )}
 
-              <div style={{ display: 'flex', flexDirection: 'column', gap: 8, marginTop: 4 }}>
-                <span className={css.chatBindLabel}>AI 执行记录（{logs.length} 条）</span>
-                {logs.length === 0 ? (
-                  <div style={{ fontSize: 13, opacity: 0.65, padding: '12px 0' }}>
-                    已发往主 AI 对话窗口，等待主 AI 汇报首个执行节点…
-                  </div>
-                ) : (
-                  <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
-                    {[...logs].reverse().map((lg, idx) => {
-                      const t = new Date(lg.at)
-                      const timeStr = `${String(t.getHours()).padStart(2, '0')}:${String(t.getMinutes()).padStart(2, '0')}:${String(t.getSeconds()).padStart(2, '0')}`
-                      return (
-                        <div
-                          key={`${lg.at}-${idx}`}
-                          style={{
-                            display: 'flex',
-                            alignItems: 'flex-start',
-                            justifyContent: 'space-between',
-                            gap: 12,
-                            padding: '10px 12px',
-                            borderRadius: 10,
-                            border: '1px solid var(--qb-line, #e4e4e7)',
-                            background: 'var(--qb-surface-2, rgba(0,0,0,0.02))',
-                          }}
-                        >
-                          <div style={{ display: 'flex', flexDirection: 'column', gap: 2, minWidth: 0 }}>
-                            <span style={{ fontSize: 13, fontWeight: 600 }}>{lg.stage}</span>
-                            {lg.detail && <span style={{ fontSize: 12.5, opacity: 0.75 }}>{lg.detail}</span>}
+              {(isLaunched || logs.length > 0) && (
+                <div style={{ display: 'flex', flexDirection: 'column', gap: 8, marginTop: 6 }}>
+                  <span className={css.chatBindLabel}>AI 执行记录（{logs.length} 条）</span>
+                  {logs.length === 0 ? (
+                    <div style={{ fontSize: 13, opacity: 0.65, padding: '12px 0' }}>
+                      已发往主 AI 对话窗口，等待主 AI 汇报首个执行节点…
+                    </div>
+                  ) : (
+                    <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
+                      {[...logs].reverse().map((lg, idx) => {
+                        const t = new Date(lg.at)
+                        const timeStr = `${String(t.getHours()).padStart(2, '0')}:${String(t.getMinutes()).padStart(2, '0')}:${String(t.getSeconds()).padStart(2, '0')}`
+                        return (
+                          <div
+                            key={`${lg.at}-${idx}`}
+                            style={{
+                              display: 'flex',
+                              alignItems: 'flex-start',
+                              justifyContent: 'space-between',
+                              gap: 12,
+                              padding: '10px 12px',
+                              borderRadius: 10,
+                              border: '1px solid var(--qb-line, #e4e4e7)',
+                              background: 'var(--qb-surface-2, rgba(0,0,0,0.02))',
+                            }}
+                          >
+                            <div style={{ display: 'flex', flexDirection: 'column', gap: 2, minWidth: 0 }}>
+                              <span style={{ fontSize: 13, fontWeight: 600 }}>{lg.stage}</span>
+                              {lg.detail && <span style={{ fontSize: 12.5, opacity: 0.75 }}>{lg.detail}</span>}
+                            </div>
+                            <span style={{ fontSize: 11.5, opacity: 0.55, whiteSpace: 'nowrap' }}>{timeStr}</span>
                           </div>
-                          <span style={{ fontSize: 11.5, opacity: 0.55, whiteSpace: 'nowrap' }}>{timeStr}</span>
-                        </div>
-                      )
-                    })}
-                  </div>
-                )}
-              </div>
+                        )
+                      })}
+                    </div>
+                  )}
+                </div>
+              )}
             </div>
 
             <div className={css.actionBar}>
@@ -12199,24 +12466,46 @@ ${extraMcpLines.join('\n')}` : ''}`
                 <button
                   type="button"
                   className={css.btnGhost}
-                  onClick={() => setWizardStep(6)}
+                  onClick={() => setWizardStep(mode === 'post_edit' ? 5 : 6)}
                 >
-                  修改配置重发
+                  返回修改配置
                 </button>
-                <button
-                  type="button"
-                  className={css.chatLaunchPrimaryBtn}
-                  onClick={() => {
-                    if (onAskAi && selectedCompany) {
-                      onAskAi(
-                        `请继续推进后台任务 ${run?.id || draftRunId}（当前阶段：${stageText}），并调用 dh_toolbox(action='report_task', input={ runId: '${run?.id || draftRunId}', ... }) 更新最新进度。`,
-                        selectedCompany.id,
-                      )
-                    }
-                  }}
-                >
-                  回到主 AI 对话继续沟通 →
-                </button>
+                {!isLaunched ? (
+                  <>
+                    {mode === 'chat' && (
+                      <button
+                        type="button"
+                        className={css.btnGhost}
+                        onClick={() => { void copyText(externalPromptText, '外部 AI 指令（含 MCP 文档）') }}
+                      >
+                        复制给外部 AI（豆包 / WorkBuddy）
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      className={css.chatLaunchPrimaryBtn}
+                      onClick={() => { void handleLaunchMainAiChat() }}
+                    >
+                      ✦ 发给小葱 AI 开始制作 →
+                    </button>
+                  </>
+                ) : (
+                  <button
+                    type="button"
+                    className={css.chatLaunchPrimaryBtn}
+                    onClick={() => {
+                      if (onAskAi && selectedCompany) {
+                        const curRunId = run?.id || draftRunId || ''
+                        onAskAi(
+                          `请继续推进当前视频任务（任务 ID：${curRunId}，当前阶段：${stageText}），通过 dh_toolbox(action="get_task", input={ runId: "${curRunId}" }) 核对配置，并通过 dh_toolbox(action="report_task", input={ runId: "${curRunId}", stage, detail, progress, status, artifacts, outputVideoPath }) 把最新进度、素材和最终成片同步回写到该任务。`,
+                          selectedCompany.id,
+                        )
+                      }
+                    }}
+                  >
+                    回到主 AI 对话继续沟通 →
+                  </button>
+                )}
               </div>
             </div>
           </>

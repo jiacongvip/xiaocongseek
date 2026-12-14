@@ -3,7 +3,7 @@ import { runBriefResearch } from './brief-research.js'
 import { createRequire } from 'node:module'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
-import { reportQuickBuildChatTaskProgress } from './quick-build.js'
+import { getQuickBuildChatTaskDetail, reportQuickBuildChatTaskProgress } from './quick-build.js'
 import { checkToolboxHealth, invokeTool, listToolCatalog, readToolboxLogs } from './toolbox/index.js'
 
 /** Sessions created before this keep the old dh_* catalog. New chats use the short list. */
@@ -569,8 +569,8 @@ export function registerSlimStudioTools(defineTool: DefineTool, register: Regist
     parameters: {
       action: {
         type: 'string',
-        enum: ['catalog', 'health', 'logs', 'invoke', 'report_task'],
-        description: '操作类型：catalog=列出全部原子工具，health=检查依赖健康与统计，logs=查看最近调用日志，invoke=调用指定 toolId，report_task=向后台任务栏回写对话式创作任务的实时进度与产物',
+        enum: ['catalog', 'health', 'logs', 'invoke', 'get_task', 'report_task'],
+        description: '操作类型：catalog=列出全部原子工具，health=检查依赖健康与统计，logs=查看最近调用日志，invoke=调用指定 toolId，get_task=读取当前或指定任务的完整配置/提示词/校对逐字稿与已汇报素材，report_task=向后台任务看板回写实时进度与产出的素材（数字人/配音/画面/动画卡/空镜/成片）',
       },
       toolId: {
         type: 'string',
@@ -579,7 +579,7 @@ export function registerSlimStudioTools(defineTool: DefineTool, register: Regist
       input: {
         type: 'object',
         additionalProperties: true,
-        description: '当 action=invoke 时传给原子工具的参数；当 action=report_task 时传入 { runId, stage, detail, progress, status, outputVideoPath, outputWorkId }',
+        description: '当 action=invoke 时传给原子工具的参数；当 action=get_task 时可传 { runId }（省略则读取当前最新任务）；当 action=report_task 时传入 { runId, stage, detail, progress, status, artifacts: [{ kind: "avatar|voice|visual|broll|subtitle|video", label, path, url, note }], outputVideoPath, outputWorkId }',
       },
       limit: {
         type: 'number',
@@ -602,11 +602,23 @@ export function registerSlimStudioTools(defineTool: DefineTool, register: Regist
         })
         return { ok: true, count: logs.length, logs }
       }
+      if (action === 'get_task') {
+        const input = args.input && typeof args.input === 'object' ? (args.input as Record<string, unknown>) : {}
+        const res = getQuickBuildChatTaskDetail(input.runId ? String(input.runId) : undefined)
+        if (!res.ok) return { ok: false, error: res.error || '未找到任务' }
+        return { ok: true, task: res.task }
+      }
       if (action === 'report_task') {
         const input = args.input && typeof args.input === 'object' ? (args.input as Record<string, unknown>) : {}
         const res = reportQuickBuildChatTaskProgress(input)
         if (!res.ok) return { ok: false, error: res.error || '更新任务进度失败' }
-        return { ok: true, runId: res.run?.id, status: res.run?.status, progress: res.run?.chatTask?.progress ?? res.run?.renderResult?.progress }
+        return {
+          ok: true,
+          runId: res.run?.id,
+          status: res.run?.status,
+          progress: res.run?.chatTask?.progress ?? res.run?.renderResult?.progress,
+          artifactCount: res.run?.chatTask?.artifacts?.length ?? 0,
+        }
       }
       if (action === 'invoke') {
         const toolId = String(args.toolId || '').trim()

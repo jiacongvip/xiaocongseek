@@ -10,6 +10,7 @@ export interface TalkingHeadPostEditProps {
   onBackToMode: () => void
   onAskAi?: (prompt: string, spaceId: string) => void
   onTaskUpdated?: () => void
+  onTaskLaunched?: (run: any) => void
   onOpenPublicAssets?: () => void
 }
 
@@ -224,6 +225,7 @@ export function TalkingHeadPostEdit({
   onBackToMode,
   onAskAi,
   onTaskUpdated,
+  onTaskLaunched,
   onOpenPublicAssets,
 }: TalkingHeadPostEditProps) {
   const videoInputRef = useRef<HTMLInputElement | null>(null)
@@ -523,11 +525,17 @@ export function TalkingHeadPostEdit({
     return lines.join('\n')
   }, [subStyle, sentences, extras, selectedBrandColor, videoInfo, companyName, describeVisualSpices, extraNote, proofreadByAi])
 
+  // 发给内置 AI 的极简指令：完整配置与校对逐字稿已写入任务，AI 直接读取任务明细并回写素材进度
+  const buildShortDispatchPrompt = useCallback(() => {
+    const title = videoInfo?.fileName ? videoInfo.fileName.replace(/\.[^.]+$/, '') : '实拍口播原片'
+    return `请执行我刚为「${companyName}」创建的口播原片 AI 精修任务「${title}」（预计精修后约 ${stats.estSec} 秒）。我选好的字幕样式、品牌色、画面增强组合、已校对逐字稿、金句/删减标记及本地素材路径都已完整保存到当前任务中，请先读取任务明细，给我看简明精修方案确认后再渲染入库；每产出精剪、配音/降噪、动画卡/空镜画面、字幕或最终成片素材，请同步汇报到任务进度中。`
+  }, [companyName, videoInfo?.fileName, stats.estSec])
+
   const handleCopyPrompt = async () => {
     const text = buildPrompt(promptTab === 'external')
     try {
       await navigator.clipboard.writeText(text)
-      setNotice(promptTab === 'external' ? '已复制外部 AI 精修需求单（含 MCP 引导）' : '已复制精修需求单')
+      setNotice(promptTab === 'external' ? '已复制外部 AI 精修需求单（含 MCP 引导）' : '已复制任务完整明细')
       window.setTimeout(() => setNotice(''), 2400)
     } catch {
       setError('复制失败，请手动选中文本框内容复制')
@@ -541,15 +549,41 @@ export function TalkingHeadPostEdit({
     }
     setLaunching(true)
     setError('')
-    const internalPrompt = buildPrompt(false)
+    const fullTaskSpec = buildPrompt(false)
+    const shortDispatch = buildShortDispatchPrompt()
+    const postEditConfig = {
+      sourceVideo: {
+        fileName: videoInfo.fileName,
+        filePath: videoInfo.filePath,
+        durationSec: videoInfo.durationSec,
+        width: videoInfo.width,
+        height: videoInfo.height,
+        fps: videoInfo.fps,
+        hasAudio: videoInfo.hasAudio,
+      },
+      estSec: stats.estSec,
+      subtitleStyle: {
+        id: subStyle,
+        name: SUB_STYLES[subStyle].name,
+      },
+      brandColor: selectedBrandColor ? { id: selectedBrandColor.id, name: selectedBrandColor.name, hex: selectedBrandColor.hex } : null,
+      visualSpices,
+      brollFiles: brollItems.map(b => ({ fileName: b.fileName, filePath: b.filePath, mediaType: b.mediaType })),
+      extras,
+      extraNote: extraNote.trim(),
+      proofreadByAi,
+      goldSentences: sentences.filter(s => s.state === 'gold').map(s => ({ start: s.startSec, end: s.endSec, text: s.text })),
+      cutSentences: sentences.filter(s => s.state === 'cut').map(s => ({ start: s.startSec, end: s.endSec, text: s.text })),
+      cleanTranscript: sentences.filter(s => s.state !== 'cut').map(s => ({ start: s.startSec, end: s.endSec, text: s.text, gold: s.state === 'gold' })),
+    }
     try {
-      await fetch('/digital-human-studio/quick-build/draft/upsert', {
+      const resp = await fetch('/digital-human-studio/quick-build/draft/upsert', {
         method: 'POST',
         headers: { 'content-type': 'application/json' },
         body: JSON.stringify({
           spaceId: companyId,
           mode: 'chat',
-          wizardStep: 6,
+          wizardStep: 7,
           action: 'launch_chat',
           topic: `口播精修：${videoInfo.fileName.replace(/\.[^.]+$/, '')}`,
           chatTask: {
@@ -557,18 +591,27 @@ export function TalkingHeadPostEdit({
             idea: `${SUB_STYLES[subStyle].name} · ${videoInfo.fileName}`,
             duration: stats.estSec <= 40 ? '30s' : stats.estSec <= 75 ? '60s' : '90s',
             confirmFirst: true,
-            promptSent: internalPrompt,
+            promptSent: fullTaskSpec,
+            postEditConfig,
           },
         }),
       }).catch(() => null)
+      const data = resp ? await resp.json().catch(() => null) : null
+      const createdRunId = String(data?.run?.id || '').trim()
       onTaskUpdated?.()
+      if (data?.run) {
+        onTaskLaunched?.(data.run)
+      }
       if (onAskAi) {
-        onAskAi(internalPrompt, companyId)
+        const dispatchWithId = createdRunId
+          ? `${shortDispatch}\n\n（关联任务 ID：${createdRunId}。请先调用 dh_toolbox(action="get_task", input={ runId: "${createdRunId}" }) 读取任务明细；每产出素材或成片时调用 dh_toolbox(action="report_task", input={ runId: "${createdRunId}", stage, detail, progress, status, artifacts, outputVideoPath }) 实时回写进度、素材和最终成片。）`
+          : shortDispatch
+        onAskAi(dispatchWithId, companyId)
         setLaunched(true)
-        setNotice('已发送给小葱 AI，正在切换到主对话为您制定精修方案…')
+        setNotice('已把完整配置写入任务并通知小葱 AI，可在「任务与素材」看板实时查看进度和素材')
       } else {
-        await navigator.clipboard.writeText(internalPrompt).catch(() => {})
-        setNotice('已保存任务并复制需求单，请直接粘贴到 AI 对话框中执行')
+        await navigator.clipboard.writeText(fullTaskSpec).catch(() => {})
+        setNotice('已保存任务并复制完整明细，请直接粘贴到 AI 对话框中执行')
       }
     } finally {
       setLaunching(false)
