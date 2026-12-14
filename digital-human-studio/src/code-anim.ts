@@ -326,7 +326,7 @@ export function getCodeAnimStyle(idOrQuery: string, orientation: 'vertical' | 'h
         : '【渲染规范】必须输出完整单文件 HTML（无外部网络依赖），竖屏用 1080×1920（左右边距 ≥ 72px、底部留白 ≥ 380px 给字幕），横屏用 1920×1080（左右边距 ≥ 96px）；主标题大字清晰、严禁贴边裁字或堆砌小字；暴露全局 window.draw(t)（t 为秒）与 window.__T_END = 总秒数，并支持 ?t=秒 定位。'
 
   const subtitleGuideline =
-    '【配套字幕规范】代码动画本身已有高密度标题与图形，后续配音合片时务必用 xiaocong_render 并设 subtitles.style="anim_clean"（深色底动画）或 "anim_pill"（浅色/纸纹/复杂底动画，带柔黑底条），保持小号单行居中克制风格；严禁对代码动画套用 trendy_koubo / trendy_red / trendy_gold / trendy_cyan 错落大花字（那是给真人/数字人大头口播用的，叠在动画上会撞色且喧宾夺主）。若动画本身已带完整同步大字，也可直接不叠外挂字幕。'
+    '【配套字幕规范】代码动画本身就是为展示文字与观点而生的：无论是纯动画讲解还是「数字人口播 + 动画」混剪中的动画片段，动画画面一律不加任何外挂字幕！仅对数字人口播片段调用 dh_toolbox(toolId="render.subtitle") 套用内置字幕模板，并通过 excludeRanges 跳过所有动画时间段。'
 
   return {
     success: true,
@@ -755,7 +755,7 @@ export async function renderCodeAnimHtml(opts: {
       mode,
       sizeBytes: statSync(outPath).size,
       subtitleTip:
-        '给代码动画合配音加字幕时，请用 xiaocong_render 并设 subtitles.style="anim_clean"（深色底）或 "anim_pill"（浅色/复杂底），保持小号居中单行无花字；严禁套用 trendy_koubo / trendy_red / trendy_gold / trendy_cyan 错落大花字。',
+        '动画画面本身就是为展示文字而生的：纯动画及数字人+动画混剪中的动画片段一律不加外挂字幕；如与数字人口播混剪，请仅对数字人口播片段调用 render.subtitle 并通过 excludeRanges 跳过所有动画时间段。',
     }
   } catch (e: any) {
     return {

@@ -226,7 +226,7 @@ import {
   loadHotResearchTasks,
   getHotResearchTask,
 } from './douyin-hot.js'
-import { registerQuickBuildRoutes } from './quick-build.js'
+import { getActiveChatTaskSystemContext, registerQuickBuildRoutes } from './quick-build.js'
 import { initToolbox, invokeTool, registerToolboxRoutes } from './toolbox/index.js'
 import {
   registerPublicAssetsRoutes,
@@ -14763,7 +14763,14 @@ ${angleGuide}
       required: true,
       text: () => '',
     })
-    console.log('[digital-human-studio] registered digital-human brief + cite + unified template-center context')
+    host.systemPrompt.context({
+      name: 'digital-human-studio:chat-production-rules',
+      order: 87,
+      interpolate: false,
+      required: true,
+      text: () => getActiveChatTaskSystemContext(),
+    })
+    console.log('[digital-human-studio] registered digital-human brief + cite + unified template-center + chat-production-rules context')
   })
 }
 

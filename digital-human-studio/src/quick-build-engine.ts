@@ -139,6 +139,16 @@ export interface ReferenceVideoAnalysis {
   transcriptNote?: string
   scriptDeconstruction?: ReferenceScriptDeconstruction
   visualAnalysis?: ReferenceVisualAnalysis
+  postEditSentences?: PostEditProofreadSentence[]
+  proofreadByAi?: boolean
+}
+
+export interface PostEditProofreadSentence {
+  start: number
+  end: number
+  text: string
+  tag: 'normal' | 'gold' | 'cut'
+  reason?: string
 }
 
 function rgbToHex(r: number, g: number, b: number): string {
@@ -983,4 +993,157 @@ export function safeUnlink(filePath: string) {
   try {
     if (filePath && existsSync(filePath)) unlinkSync(filePath)
   } catch { /* ignore */ }
+}
+
+/**
+ * 确定性合并过碎的 ASR 片段（避免按 14 字硬切把「微信小程序」「会不会写代码」劈开）
+ */
+function mergeFragmentedSegments(
+  rawSegments: Array<{ start?: number; end?: number; text: string }>,
+): Array<{ start: number; end: number; text: string }> {
+  const cleaned = rawSegments
+    .map(s => ({
+      start: Math.max(0, Number(s.start ?? 0)),
+      end: Math.max(0, Number(s.end ?? 0)),
+      text: String(s.text || '').trim(),
+    }))
+    .filter(s => s.text.length > 0)
+
+  if (cleaned.length <= 1) return cleaned
+
+  const merged: Array<{ start: number; end: number; text: string }> = []
+  for (const seg of cleaned) {
+    const prev = merged[merged.length - 1]
+    if (!prev) {
+      merged.push({ ...seg })
+      continue
+    }
+    const gap = Math.max(0, seg.start - prev.end)
+    const prevEndsSentence = /[。！？!?]$/.test(prev.text)
+    const combinedLen = prev.text.length + seg.text.length
+    if (
+      (!prevEndsSentence && gap <= 0.35 && combinedLen <= 34) ||
+      (!prevEndsSentence && seg.text.length <= 5 && gap <= 0.6 && combinedLen <= 38)
+    ) {
+      prev.end = Math.max(prev.end, seg.end)
+      prev.text = `${prev.text}${seg.text}`
+    } else {
+      merged.push({ ...seg })
+    }
+  }
+  return merged
+}
+
+/**
+ * 口播精修专用：AI 语义合并断句 + 同音错别字纠偏 + 口误/金句智能标注
+ * 若模型未就绪或输出不合法，自动降级为确定性合并 + 规则标注，保证可用且不丢时间戳。
+ */
+export async function proofreadPostEditTranscript(
+  ctx: any,
+  rawSegments: Array<{ start?: number; end?: number; text: string }>,
+  durationSec: number,
+): Promise<{ proofreadByAi: boolean; sentences: PostEditProofreadSentence[] }> {
+  const baseMerged = mergeFragmentedSegments(rawSegments)
+  if (baseMerged.length === 0) {
+    return { proofreadByAi: false, sentences: [] }
+  }
+
+  const buildFallback = (): { proofreadByAi: boolean; sentences: PostEditProofreadSentence[] } => {
+    const cutRegex = /(重来|不对|说错了|停一下|卡壳|嗯…|呃…|^嗯[，,。\s]*$|^呃[，,。\s]*$|^那个[，,。\s]*$)/
+    const goldRegex = /(\d+%|\d+块|\d+万|\d+倍|复购|成本|回本|核心|关键|真相|千万别|避坑|秘诀|记住|其实)/
+    let goldCount = 0
+    return {
+      proofreadByAi: false,
+      sentences: baseMerged.map((seg, idx) => {
+        let tag: 'normal' | 'gold' | 'cut' = 'normal'
+        let reason = ''
+        if (cutRegex.test(seg.text) || (seg.text.length <= 3 && /^(嗯|呃|啊|哦|额|那个)/.test(seg.text))) {
+          tag = 'cut'
+          reason = '疑似口误或卡顿，建议删掉'
+        } else if ((idx === 0 || goldRegex.test(seg.text)) && goldCount < 4) {
+          tag = 'gold'
+          goldCount++
+          reason = idx === 0 ? '开头钩子句' : '核心观点/数据金句'
+        }
+        return {
+          start: seg.start,
+          end: seg.end > seg.start ? seg.end : Math.min(durationSec || seg.start + 2, seg.start + 2),
+          text: seg.text,
+          tag,
+          ...(reason ? { reason } : {}),
+        }
+      }),
+    }
+  }
+
+  if (!defaultModelInfo(ctx)) {
+    return buildFallback()
+  }
+
+  const inputSegs = rawSegments
+    .map(s => ({
+      start: Math.max(0, Number(s.start ?? 0)),
+      end: Math.max(0, Number(s.end ?? 0)),
+      text: String(s.text || '').trim(),
+    }))
+    .filter(s => s.text.length > 0)
+    .slice(0, 140)
+
+  if (inputSegs.length === 0) return buildFallback()
+
+  const numberedLines = inputSegs
+    .map((s, i) => `[${i}|${s.start.toFixed(1)}-${s.end.toFixed(1)}] ${s.text}`)
+    .join('\n')
+
+  try {
+    const res = await callModel(ctx, {
+      system: [
+        '你是短视频口播精修的文字校对与剪辑策划助手。下面是一段本机离线语音识别（ASR）输出的碎片段，存在两个常见问题：1）按字数硬切导致句子被劈成两半（例如「微信小」+「程序」）；2）存在同音错别字且缺少标点（例如「带码」应为「代码」）。',
+        '请你只输出合法 JSON 数组（不要 markdown 代码块、不要额外解释），格式如下：',
+        '[{"from":0,"to":1,"text":"不懂代码为什么也能做出微信小程序？","tag":"gold","reason":"开头反差钩子"}]',
+        '严格规则：',
+        '1. 按自然语义把被劈开的相邻片段合并成完整通顺的口播句子，用 from 和 to（含两端）标明覆盖的原片段索引，必须按顺序覆盖全部片段，不遗漏不重叠。',
+        '2. 修正明显的同音错别字（如 带码->代码、小程续->小程序 等）并补上自然中文标点（，。！？），但严禁改写说话人的原话或编造未说过的内容。',
+        '3. tag 取值仅限 "normal" | "gold" | "cut"：',
+        '   - "cut"：明显的口误重说、卡壳、无意义语气词/重复废话（如果没有就不要强行标 cut）；',
+        '   - "gold"：挑选全片最有记忆点的 2~5 句开头钩子、反常识观点或数据金句；',
+        '   - "normal"：其余正常口播句。',
+        '4. reason 仅对 gold 和 cut 填写 12 字以内的简短理由，normal 留空字符串。',
+      ].join('\n'),
+      user: `视频总时长：${Math.round(durationSec)} 秒\n离线语音识别原始片段：\n${numberedLines}`,
+      maxTokens: 3200,
+    })
+
+    const parsed = extractJson(res.text)
+    const arr = Array.isArray(parsed)
+      ? parsed
+      : (parsed && typeof parsed === 'object' && Array.isArray((parsed as any).sentences) ? (parsed as any).sentences : null)
+    if (!arr || arr.length === 0) return buildFallback()
+
+    const out: PostEditProofreadSentence[] = []
+    for (const item of arr) {
+      if (!item || typeof item !== 'object') continue
+      const fromIdx = Math.max(0, Math.min(inputSegs.length - 1, Math.floor(Number((item as any).from ?? 0))))
+      const toIdx = Math.max(fromIdx, Math.min(inputSegs.length - 1, Math.floor(Number((item as any).to ?? fromIdx))))
+      const text = String((item as any).text || '').trim()
+      if (!text) continue
+      const rawTag = String((item as any).tag || 'normal').trim()
+      const tag: 'normal' | 'gold' | 'cut' = rawTag === 'gold' || rawTag === 'cut' ? rawTag : 'normal'
+      const reason = String((item as any).reason || '').trim().slice(0, 24)
+      const start = inputSegs[fromIdx].start
+      const end = Math.max(start + 0.5, inputSegs[toIdx].end || start + 2)
+      out.push({
+        start,
+        end,
+        text,
+        tag,
+        ...(reason ? { reason } : {}),
+      })
+    }
+
+    if (out.length === 0) return buildFallback()
+    return { proofreadByAi: true, sentences: out }
+  } catch {
+    return buildFallback()
+  }
 }

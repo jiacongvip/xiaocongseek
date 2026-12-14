@@ -10,6 +10,7 @@ import { imageGenerateTool } from './tools/image-generate.js'
 import { renderCodeAnimTool } from './tools/render-code-anim.js'
 import { renderQuickEditTool } from './tools/render-quick-edit.js'
 import { renderStyledTextTool } from './tools/render-styled-text.js'
+import { renderSubtitleTool } from './tools/render-subtitle.js'
 import { researchCrawlTool } from './tools/research-crawl.js'
 import { researchHotTool } from './tools/research-hot.js'
 import { videoAnalyzeTool } from './tools/video-analyze.js'
@@ -92,6 +93,13 @@ export {
   type RenderStyledTextOutput,
 } from './tools/render-styled-text.js'
 export {
+  renderSubtitleTool,
+  type RenderSubtitleAction,
+  type RenderSubtitleInput,
+  type RenderSubtitleOutput,
+  type SubtitleTimeRange,
+} from './tools/render-subtitle.js'
+export {
   researchHotTool,
   type ResearchHotAction,
   type ResearchHotInput,
@@ -114,7 +122,7 @@ let initialized = false
 
 /**
  * 初始化统一原子工具层（幂等）。
- * 宿主插件启动时传入运行时依赖，注册全量 18 把商用原子工具。
+ * 宿主插件启动时传入运行时依赖，注册全量 19 把商用原子工具。
  */
 export function initToolbox(runtime?: Partial<ToolboxRuntimeContext>): void {
   if (runtime) {
@@ -136,6 +144,7 @@ export function initToolbox(runtime?: Partial<ToolboxRuntimeContext>): void {
   registerTool(renderQuickEditTool)
   registerTool(renderCodeAnimTool)
   registerTool(renderStyledTextTool)
+  registerTool(renderSubtitleTool)
   registerTool(researchHotTool)
   registerTool(researchCrawlTool)
   registerTool(assetManageTool)

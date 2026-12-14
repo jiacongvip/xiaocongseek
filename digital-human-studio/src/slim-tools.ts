@@ -292,7 +292,7 @@ const QUICK_EDIT_SPEC: Record<string, unknown> = {
   parameters: {
     paths: { type: 'array', items: { type: 'string' }, description: '素材绝对路径，按播放顺序', required: true },
     title: { type: 'string', description: '成片标题' },
-    subtitles: { type: 'string', description: '字幕样式，可省略。off / trendy_red / trendy_gold / douyin_bottom' },
+    subtitles: { type: 'string', description: '字幕样式，可省略。off / trendy_gold / trendy_red / trendy_bilingual_red / trendy_cyan / douyin_bottom / bar_bottom / keyword / karaoke（注意：动画片段一律不加字幕）' },
     theme: { type: 'string', description: '画面主题，可省略' },
     bgm: { type: 'string', description: '背景音乐：auto、off，或本地路径' },
   },
@@ -565,7 +565,7 @@ export function registerSlimStudioTools(defineTool: DefineTool, register: Regist
   mount(defineTool, register, {
     name: 'dh_toolbox',
     description:
-      '小葱统一原子工具箱（Toolbox，18 把全量商用工具）：查看目录（catalog）、检查本机/云端环境健康度与统计（health）、查调用日志（logs），或按 toolId 执行（invoke）。覆盖视频（video.probe/extract_frame/analyze/transcribe/qc）、音频（audio.mix/tts/sfx）、图像（image.cover/generate）、数字人（avatar.speak/clone）、渲染（render.quick_edit/code_anim/styled_text）及热点素材（research.hot/crawl、asset.manage）。',
+      '小葱统一原子工具箱（Toolbox，19 把全量商用工具）：查看目录（catalog）、检查本机/云端环境健康度与统计（health）、查调用日志（logs），或按 toolId 执行（invoke）。覆盖视频（video.probe/extract_frame/analyze/transcribe/qc）、音频（audio.mix/tts/sfx）、图像（image.cover/generate）、数字人（avatar.speak/clone）、渲染（render.quick_edit/code_anim/styled_text/subtitle）及热点素材（research.hot/crawl、asset.manage）。',
     parameters: {
       action: {
         type: 'string',

@@ -14,6 +14,7 @@ export interface VideoAnalyzeInput {
   fileName?: string
   includeTranscript: boolean
   language: string
+  maxChars?: number
 }
 
 export interface VideoAnalyzeOutput extends ReferenceVideoAnalysis {
@@ -107,6 +108,7 @@ export const videoAnalyzeTool: ToolDefinition<VideoAnalyzeInput, VideoAnalyzeOut
         fileName: String(obj.fileName || '').trim() || basename(resolved),
         includeTranscript: Boolean(obj.includeTranscript),
         language: String(obj.language || 'zh').trim() || 'zh',
+        ...(obj.maxChars ? { maxChars: Math.max(4, Math.min(60, Number(obj.maxChars) || 14)) } : {}),
       },
     }
   },
@@ -127,6 +129,7 @@ export const videoAnalyzeTool: ToolDefinition<VideoAnalyzeInput, VideoAnalyzeOut
         {
           path: input.filePath,
           language: input.language,
+          ...(input.maxChars ? { maxChars: input.maxChars } : {}),
         },
       )
       if (tr.ok && tr.data) {

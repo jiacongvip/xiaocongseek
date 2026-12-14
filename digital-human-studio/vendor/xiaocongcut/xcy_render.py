@@ -1011,6 +1011,43 @@ def render_recipe(recipe: dict, out_path: str, base_dir: Path | str = '.',
         if shift and segs:
             segs = [{**sg, 'start': round(float(sg['start']) + shift, 3),
                      'end': round(float(sg['end']) + shift, 3)} for sg in segs]
+        raw_excludes = subs.get('exclude_ranges') or subs.get('excludeRanges') or []
+        if raw_excludes and segs:
+            ex_list: list[tuple[float, float]] = []
+            for item in raw_excludes:
+                try:
+                    if isinstance(item, dict):
+                        rs = float(item.get('start', 0)) + shift
+                        re_ = float(item.get('end', 0)) + shift
+                    elif isinstance(item, (list, tuple)) and len(item) >= 2:
+                        rs = float(item[0]) + shift
+                        re_ = float(item[1]) + shift
+                    else:
+                        continue
+                    if re_ > rs:
+                        ex_list.append((rs, re_))
+                except (TypeError, ValueError):
+                    continue
+            if ex_list:
+                kept_segs = []
+                for sg in segs:
+                    s0, s1 = float(sg['start']), float(sg['end'])
+                    dur = max(0.001, s1 - s0)
+                    mid = (s0 + s1) / 2.0
+                    drop = False
+                    for rs, re_ in ex_list:
+                        ov = min(s1, re_) - max(s0, rs)
+                        if (rs <= mid <= re_) or (ov / dur >= 0.35):
+                            drop = True
+                            break
+                        if ov > 0:
+                            if s0 < rs < s1:
+                                s1 = rs
+                            elif s0 < re_ < s1:
+                                s0 = re_
+                    if not drop and (s1 - s0) >= 0.15:
+                        kept_segs.append({**sg, 'start': round(s0, 3), 'end': round(s1, 3)})
+                segs = kept_segs
         if segs:
             head = None
             if subs.get('avoid_face', True):

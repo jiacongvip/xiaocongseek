@@ -37,11 +37,13 @@ import { AUDIO_MODE_LABELS, runAiDirector, type DirectorPlan } from './quick-bui
 import { listStudioMaterials, materialAbsolutePath } from './studio-materials.js'
 import { invokeTool, type VideoAnalyzeOutput } from './toolbox/index.js'
 import {
+  analyzeTranscriptSpeechRate,
   buildDigitalHumanTaskPayloads,
   enrichReferenceAnalysis,
   extractTaskField,
   generateDynamicAnimHtml,
   probeMediaInfo,
+  proofreadPostEditTranscript,
   resolveFfmpegBin,
   spliceHybridVideo,
   type ReferenceVideoAnalysis,
@@ -295,7 +297,7 @@ export interface QuickBuildChatLogItem {
 }
 
 export interface QuickBuildChatTaskState {
-  format: 'dh_anim' | 'pure_anim' | 'dh_only' | 'auto_mix'
+  format: 'dh_anim' | 'pure_anim' | 'dh_only' | 'auto_mix' | 'post_edit'
   formatLabel: string
   idea: string
   refText?: string
@@ -487,12 +489,37 @@ const STEP_META: Array<{ index: number; key: QuickBuildStepKey; title: string; s
 ]
 
 let globalChatTaskReporter: ((input: Record<string, unknown>) => { ok: boolean; run?: QuickBuildRun; error?: string }) | null = null
+let globalChatTaskContextReader: (() => QuickBuildRun | null) | null = null
 
 export function reportQuickBuildChatTaskProgress(input: Record<string, unknown>): { ok: boolean; run?: QuickBuildRun; error?: string } {
   if (!globalChatTaskReporter) {
     return { ok: false, error: '快速构建任务服务尚未初始化' }
   }
   return globalChatTaskReporter(input)
+}
+
+export function getActiveChatTaskSystemContext(): string {
+  const lines: string[] = [
+    '你已接入本机 Xiaocongseek（小葱）全流程视频创作与发布 MCP 服务（服务名：xiaocongseek，地址：http://127.0.0.1:18846/api/v1/mcp）。接到视频创作任务后，优先调用 xiaocong_task_guide 获取当前选定形态对应的精简工具清单与资产上下文，无需遍历全部工具。',
+    '【小葱视频制作后台规范（仅内部执行，不要向用户复述工具名、接口路径或内部 ID）】',
+    '1. 动画画面一律不加字幕：动画本身就是为展示文字与观点而生的，无论是纯动画讲解还是「数字人口播 + 动画」混剪中的动画片段，均严禁在动画画面上叠加任何外挂字幕。',
+    '2. 口播字幕必须复用内置模板：凡给数字人口播片段加字幕，一律调用 dh_toolbox(action="invoke", toolId="render.subtitle", input={ action: "apply", videoPath, style: "trendy_gold", excludeRanges })（可先 action="list_styles" 查看 trendy_gold / trendy_red / trendy_bilingual_red / trendy_cyan / douyin_bottom / bar_bottom / keyword / karaoke 等现成模板，自动 ASR 词级对齐、智能断句并使用包内商业字体）。数字人+动画混剪必须通过 excludeRanges 跳过全部动画时间段，或先只给数字人段加字幕再与无字幕动画拼接。严禁手写 .ass 文件，严禁扫描系统 /Library/Fonts。',
+    '3. 对话回复面向业务用户：不要向用户展示或复述内部 runId、spaceId、avatarId、voiceId、HTTP 接口路径或工具调用代码，直接用自然语言汇报创作方案与进度即可。',
+  ]
+  const active = globalChatTaskContextReader ? globalChatTaskContextReader() : null
+  if (active) {
+    const ct = active.chatTask
+    lines.push(
+      '【当前关联的后台创作任务上下文（自动注入）】',
+      `- 任务 ID（runId）：${active.id}`,
+      `- 公司空间（spaceId）：${active.spaceId}（${active.companyName || '默认'}）`,
+      ...(ct?.format ? [`- 指定视频形态：${ct.format}`] : []),
+      ...(ct?.avatarId ? [`- 指定数字人资产：${ct.avatarName || ''}（avatarId: ${ct.avatarId}${ct.modelTier ? `, 模型档位: ${ct.modelTier}` : ''}）`] : []),
+      ...(ct?.voiceId ? [`- 指定配音资产：${ct.voiceName || ''}（voiceId: ${ct.voiceId}${ct.voiceEngine ? `, 引擎: ${ct.voiceEngine}` : ''}${ct.voiceSpeed ? `, 语速: ${ct.voiceSpeed}x` : ''}）`] : []),
+      `- 进度回写规则：每推进一个关键节点（分镜方案已出 / 配音完成 / 数字人或动画渲染中 / 最终成片已合成入库），静默调用 dh_toolbox(action="report_task", input={ runId: "${active.id}", stage, detail, progress, status: "running|awaiting_review|completed|failed", outputVideoPath }) 同步到左侧后台任务栏。`,
+    )
+  }
+  return lines.join('\n')
 }
 
 function createInitialSteps(): QuickBuildStepState[] {
@@ -4018,6 +4045,8 @@ export function registerQuickBuildRoutes(deps: {
         return
       }
       const jobId = String(req.headers['x-job-id'] || '').trim()
+      const purpose = String(req.headers['x-purpose'] || '').trim().toLowerCase()
+      const isPostEdit = purpose === 'post_edit'
       try {
         const rawHeaderName = String(req.headers['x-file-name'] || '').trim()
         let decodedName = ''
@@ -4028,7 +4057,7 @@ export function registerQuickBuildRoutes(deps: {
           sendJson(res, 400, { success: false, error: '仅支持 .mp4 / .mov / .webm / .mkv / .m4v 视频格式' })
           return
         }
-        setRefProgress(jobId, { percent: 8, stage: '正在接收并保存参考视频…' })
+        setRefProgress(jobId, { percent: 8, stage: isPostEdit ? '正在接收并保存口播原片…' : '正在接收并保存参考视频…' })
         const maxBytes = 150 * 1024 * 1024
         const buf: Buffer = await new Promise((resolveBuf, rejectBuf) => {
           const chunks: Buffer[] = []
@@ -4056,19 +4085,50 @@ export function registerQuickBuildRoutes(deps: {
         const finalName = `${stem}-${Date.now().toString(36)}${ext}`
         const targetPath = join(refDir, finalName)
         writeFileSync(targetPath, buf)
-        setRefProgress(jobId, { percent: 18, stage: '已保存视频，正在探测画幅、扫描切镜节奏、提取色卡并离线转写口播…' })
+        setRefProgress(jobId, {
+          percent: 20,
+          stage: isPostEdit
+            ? '已保存原片，正在探测画幅音轨并离线转写口播逐字稿…'
+            : '已保存视频，正在探测画幅、扫描切镜节奏、提取色卡并离线转写口播…',
+        })
         let analysis: ReferenceVideoAnalysis | null = null
         let analysisError = ''
         const analyzeEnv = await invokeTool<Record<string, unknown>, VideoAnalyzeOutput>(
           'video.analyze',
-          { filePath: targetPath, fileName: baseName, includeTranscript: true },
+          {
+            filePath: targetPath,
+            fileName: baseName,
+            includeTranscript: true,
+            ...(isPostEdit ? { maxChars: 36 } : {}),
+          },
           { source: 'quick-build' },
         )
         if (analyzeEnv.ok && analyzeEnv.data) {
-          setRefProgress(jobId, { percent: 50, stage: '基础规格与语音分析完成，进入深度拆解…' })
-          analysis = await enrichReferenceAnalysis(ctx, analyzeEnv.data, p => setRefProgress(jobId, p))
-          refAnalysisCache.set(targetPath, analysis)
-          setRefProgress(jobId, { percent: 100, stage: '拆解完成', done: true })
+          if (isPostEdit) {
+            setRefProgress(jobId, { percent: 68, stage: '离线语音转写完成，正在用 AI 纠错错别字、合并完整句子并标出金句与口误…' })
+            const rawSegs = Array.isArray(analyzeEnv.data.transcript?.segments)
+              ? analyzeEnv.data.transcript!.segments!
+              : []
+            const proof = await proofreadPostEditTranscript(ctx, rawSegs, analyzeEnv.data.durationSec)
+            let transcript = analyzeEnv.data.transcript
+            if (transcript?.text) {
+              const rate = analyzeTranscriptSpeechRate(transcript.text, analyzeEnv.data.durationSec)
+              transcript = { ...transcript, ...rate }
+            }
+            analysis = {
+              ...analyzeEnv.data,
+              transcript,
+              postEditSentences: proof.sentences,
+              proofreadByAi: proof.proofreadByAi,
+            }
+            refAnalysisCache.set(targetPath, analysis)
+            setRefProgress(jobId, { percent: 100, stage: proof.proofreadByAi ? 'AI 纠错与断句完成' : '离线转写与断句完成', done: true })
+          } else {
+            setRefProgress(jobId, { percent: 50, stage: '基础规格与语音分析完成，进入深度拆解…' })
+            analysis = await enrichReferenceAnalysis(ctx, analyzeEnv.data, p => setRefProgress(jobId, p))
+            refAnalysisCache.set(targetPath, analysis)
+            setRefProgress(jobId, { percent: 100, stage: '拆解完成', done: true })
+          }
         } else {
           analysisError = String(analyzeEnv.error?.message || '拆解失败').slice(0, 80)
           setRefProgress(jobId, { percent: 100, stage: '拆解失败', done: true, error: analysisError })
@@ -4085,6 +4145,103 @@ export function registerQuickBuildRoutes(deps: {
       } catch (e: any) {
         setRefProgress(jobId, { percent: 100, stage: '上传或拆解失败', done: true, error: e?.message || '上传参考视频失败' })
         sendJson(res, 400, { success: false, error: e?.message || '上传参考视频失败' })
+      }
+    }),
+
+    register('/digital-human-studio/quick-build/post-edit/upload-broll', async (req, res) => {
+      res.setHeader?.('cache-control', 'no-store')
+      if (String(req.method || 'GET').toUpperCase() !== 'POST') {
+        sendJson(res, 405, { success: false, error: 'method not allowed' })
+        return
+      }
+      if (!sameOrigin(req)) {
+        sendJson(res, 403, { success: false, error: 'origin not allowed' })
+        return
+      }
+      try {
+        const rawHeaderName = String(req.headers['x-file-name'] || '').trim()
+        let decodedName = ''
+        try { decodedName = decodeURIComponent(rawHeaderName) } catch { decodedName = rawHeaderName }
+        const baseName = basename(decodedName || 'broll.jpg').replace(/[\\/:*?"<>|\x00-\x1f]/g, '_').trim()
+        const ext = extname(baseName).toLowerCase()
+        const imageExts = ['.jpg', '.jpeg', '.png', '.webp']
+        const videoExts = ['.mp4', '.mov', '.webm', '.m4v']
+        if (!imageExts.includes(ext) && !videoExts.includes(ext)) {
+          sendJson(res, 400, { success: false, error: '仅支持 jpg/png/webp 图片或 mp4/mov/webm/m4v 视频' })
+          return
+        }
+        const maxBytes = 80 * 1024 * 1024
+        const buf: Buffer = await new Promise((resolveBuf, rejectBuf) => {
+          const chunks: Buffer[] = []
+          let total = 0
+          req.on('data', (chunk: Buffer) => {
+            total += chunk.length
+            if (total > maxBytes) {
+              rejectBuf(new Error('单个辅助素材不能超过 80MB'))
+              req.destroy()
+              return
+            }
+            chunks.push(chunk)
+          })
+          req.on('end', () => resolveBuf(Buffer.concat(chunks)))
+          req.on('error', rejectBuf)
+        })
+        if (!buf.length) {
+          sendJson(res, 400, { success: false, error: '上传文件为空' })
+          return
+        }
+        const brollDir = join(homedir(), '.dsh', 'quick-build-refs', 'broll')
+        mkdirSync(brollDir, { recursive: true })
+        const stem = baseName.slice(0, baseName.length - ext.length).slice(0, 40) || 'broll'
+        const finalName = `${stem}-${Date.now().toString(36)}${ext}`
+        const targetPath = join(brollDir, finalName)
+        writeFileSync(targetPath, buf)
+        const mediaType = imageExts.includes(ext) ? 'image' : 'video'
+        sendJson(res, 200, {
+          success: true,
+          fileName: baseName,
+          savedName: finalName,
+          filePath: targetPath,
+          mediaType,
+          sizeBytes: buf.length,
+          previewUrl: `/digital-human-studio/quick-build/post-edit/broll-file?name=${encodeURIComponent(finalName)}`,
+        })
+      } catch (e: any) {
+        sendJson(res, 400, { success: false, error: e?.message || '上传辅助素材失败' })
+      }
+    }),
+
+    register('/digital-human-studio/quick-build/post-edit/broll-file', async (req, res) => {
+      try {
+        const url = new URL(String(req.url || '/'), `http://${req.headers.host || '127.0.0.1'}`)
+        const rawName = String(url.searchParams.get('name') || '').trim()
+        const safeName = basename(rawName)
+        if (!safeName || safeName !== rawName) {
+          sendJson(res, 400, { success: false, error: 'invalid file name' })
+          return
+        }
+        const targetPath = join(homedir(), '.dsh', 'quick-build-refs', 'broll', safeName)
+        if (!existsSync(targetPath)) {
+          sendJson(res, 404, { success: false, error: 'not found' })
+          return
+        }
+        const ext = extname(safeName).toLowerCase()
+        const mimeMap: Record<string, string> = {
+          '.jpg': 'image/jpeg',
+          '.jpeg': 'image/jpeg',
+          '.png': 'image/png',
+          '.webp': 'image/webp',
+          '.mp4': 'video/mp4',
+          '.mov': 'video/quicktime',
+          '.m4v': 'video/x-m4v',
+          '.webm': 'video/webm',
+        }
+        res.setHeader?.('content-type', mimeMap[ext] || 'application/octet-stream')
+        res.setHeader?.('cache-control', 'public, max-age=3600')
+        res.statusCode = 200
+        res.end(readFileSync(targetPath))
+      } catch {
+        sendJson(res, 500, { success: false, error: 'failed to read file' })
       }
     }),
 
@@ -4492,6 +4649,20 @@ export function registerQuickBuildRoutes(deps: {
         return { ok: true, run }
       }
       globalChatTaskReporter = applyChatTaskUpdate
+      globalChatTaskContextReader = () => {
+        const cutoff = Date.now() - 3 * 60 * 60 * 1000
+        const seen = new Map<string, QuickBuildRun>()
+        for (const r of runCache.values()) seen.set(r.id, r)
+        for (const sp of listSpaces()) {
+          for (const r of loadSpaceRuns(sp.id)) {
+            if (!seen.has(r.id)) seen.set(r.id, r)
+          }
+        }
+        const candidates = [...seen.values()]
+          .filter((r: QuickBuildRun) => r.runMode === 'chat' && (r.status === 'running' || r.status === 'awaiting_review') && Number(r.updatedAt || 0) >= cutoff)
+          .sort((a: QuickBuildRun, b: QuickBuildRun) => Number(b.updatedAt || 0) - Number(a.updatedAt || 0))
+        return candidates[0] || null
+      }
 
       return register('/digital-human-studio/quick-build/chat-task/update', async (req, res) => {
         res.setHeader?.('cache-control', 'no-store')
@@ -4545,8 +4716,15 @@ export function registerQuickBuildRoutes(deps: {
           pure_anim: '纯动画风格讲解',
           dh_only: '纯数字人口播',
           auto_mix: '自由混剪 / AI 自动决定',
+          post_edit: '口播原片 AI 精修',
         }
-        const fmtKey = (rawChat?.format === 'pure_anim' || rawChat?.format === 'dh_only' || rawChat?.format === 'auto_mix' || rawChat?.format === 'dh_anim')
+        const fmtKey = (
+          rawChat?.format === 'pure_anim' ||
+          rawChat?.format === 'dh_only' ||
+          rawChat?.format === 'auto_mix' ||
+          rawChat?.format === 'dh_anim' ||
+          rawChat?.format === 'post_edit'
+        )
           ? rawChat.format
           : (existing?.chatTask?.format || 'dh_anim')
         const ideaStr = typeof rawChat?.idea === 'string' ? rawChat.idea.trim() : (existing?.chatTask?.idea || '')

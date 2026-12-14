@@ -17,8 +17,11 @@ import type { Context } from '@deepseek-ai/cordis'
 // Empty type import: merges `webServer` into the Context interface.
 import type {} from '@deepseek-ai/dsh-host-webserver'
 import { randomBytes } from 'node:crypto'
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { createServer } from 'node:http'
 import type { IncomingMessage, ServerResponse } from 'node:http'
+import { homedir } from 'node:os'
+import { dirname, join } from 'node:path'
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js'
 import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/streamableHttp.js'
 import { z } from 'zod'
@@ -43,6 +46,30 @@ const SERVER_VERSION = '0.2.2'
 
 const LOOPBACK_HOSTS = ['localhost', '127.0.0.1', '[::1]']
 const MCP_BRIDGE_TOKEN_SYMBOL = Symbol.for('xiaocong.mcp.bridgeToken')
+const AUTO_BIND_OPTOUT_PATH = join(homedir(), '.dsh', 'xiaocong-mcp-optout.json')
+
+function readAutoBindOptOut(): Set<string> {
+  try {
+    if (!existsSync(AUTO_BIND_OPTOUT_PATH)) return new Set()
+    const raw = JSON.parse(readFileSync(AUTO_BIND_OPTOUT_PATH, 'utf8')) as unknown
+    if (Array.isArray(raw)) return new Set(raw.filter((v): v is string => typeof v === 'string'))
+  } catch {
+    // ignore malformed opt-out file
+  }
+  return new Set()
+}
+
+function setAutoBindOptOut(agentKey: string, optedOut: boolean): void {
+  try {
+    const next = readAutoBindOptOut()
+    if (optedOut) next.add(agentKey)
+    else next.delete(agentKey)
+    mkdirSync(dirname(AUTO_BIND_OPTOUT_PATH), { recursive: true })
+    writeFileSync(AUTO_BIND_OPTOUT_PATH, `${JSON.stringify([...next], null, 2)}\n`, 'utf8')
+  } catch {
+    // ignore persistence errors
+  }
+}
 
 function ensureBridgeToken(): string {
   const store = globalThis as Record<symbol, unknown>
@@ -178,6 +205,161 @@ function buildMcpServer(shellPort: () => number | undefined, bridgeToken: string
       }
     })
   }
+
+  // ── Unified Task Guide (Single Entry Point for Curated Tools & Context) ──
+  addTool('xiaocong_task_guide', {
+    title: 'xiaocong_task_guide',
+    description: '【首选入口】按当前选定的视频形态或任务类型，一次返回当前公司资产上下文（spaceId/数字人/音色/进行中 runId）、完成本任务只需调用的精简工具清单（4~6 把，免去在 60+ 工具里盲找）及核心制作规范。接到创作任务后第一步先调此工具。',
+    inputSchema: {
+      format: z.enum(['auto', 'dh_anim', 'pure_anim', 'dh_only', 'auto_mix', 'clone', 'viral_template', 'post_edit']).optional().describe('视频形态/任务类型（不传或传 auto 时自动读取工作台当前激活任务的形态）'),
+      space: z.string().optional().describe('可选：公司 ID 或公司名，不传则使用当前活动公司'),
+      runId: z.string().optional().describe('可选：指定任务 runId，不传则自动读取最近进行中的对话任务'),
+    },
+  }, async (args) => {
+    try {
+      const companiesRes = await get('/digital-human-studio/quick-build/companies') as {
+        success?: boolean
+        activeSpaceId?: string
+        companies?: Array<{
+          id: string
+          name: string
+          hasDigitalHuman?: boolean
+          hasVoice?: boolean
+          avatarId?: string
+          avatarName?: string
+          voiceId?: string
+          voiceName?: string
+          summary?: string
+        }>
+      }
+      const list = Array.isArray(companiesRes?.companies) ? companiesRes.companies : []
+      const qSpace = String(args?.space || '').trim()
+      const activeSpaceId = String(companiesRes?.activeSpaceId || '')
+      const company = (qSpace
+        ? list.find(c => c.id === qSpace || c.name === qSpace || c.name.toLowerCase().includes(qSpace.toLowerCase()))
+        : undefined)
+        || list.find(c => c.id === activeSpaceId)
+        || list[0]
+
+      const spaceId = company?.id || activeSpaceId || 'default'
+      let activeRun: Record<string, any> | null = null
+      const qRunId = String(args?.runId || '').trim()
+      if (qRunId) {
+        const runRes = await get('/digital-human-studio/quick-build/run', { id: qRunId }).catch(() => null) as any
+        if (runRes?.success && runRes?.run) activeRun = runRes.run
+      } else {
+        const runsRes = await get('/digital-human-studio/quick-build/runs', { space: spaceId }).catch(() => null) as any
+        const runs = Array.isArray(runsRes?.runs) ? runsRes.runs : []
+        activeRun = runs.find((r: any) => r?.runMode === 'chat' && (r?.status === 'running' || r?.status === 'awaiting_review'))
+          || runs[0]
+          || null
+      }
+
+      const ct = (activeRun?.chatTask && typeof activeRun.chatTask === 'object') ? activeRun.chatTask : null
+      const requestedFormat = String(args?.format || 'auto').trim()
+      const effectiveFormat = (requestedFormat && requestedFormat !== 'auto')
+        ? requestedFormat
+        : (typeof ct?.format === 'string' && ct.format ? ct.format : 'auto_mix')
+
+      const FORMAT_LABELS: Record<string, string> = {
+        dh_anim: '数字人 + 动画风格讲解',
+        pure_anim: '纯动画风格讲解（无真人出镜）',
+        dh_only: '纯数字人口播',
+        auto_mix: 'AI 自动匹配最佳形态',
+        clone: '扒同款复刻',
+        viral_template: '复用爆款 / 我的模板',
+        post_edit: '已有成片 / 素材二次剪辑包装',
+      }
+
+      const TOOLS_BY_FORMAT: Record<string, Array<{ step: number; tool: string; purpose: string; keyParams?: string }>> = {
+        dh_anim: [
+          { step: 1, tool: 'xiaocong_company_brief', purpose: '核对公司卖点、受众、口吻与禁忌词', keyParams: `id="${spaceId}"` },
+          { step: 2, tool: 'xiaocong_digital_human_speak', purpose: '生成开头/结尾数字人口播视频片段（含配音）', keyParams: 'text, avatar_id, voice_id' },
+          { step: 3, tool: 'xiaocong_anim_styles_list / xiaocong_anim_style_get', purpose: '从 341 套内置风格中挑选并读取中段动画规范', keyParams: 'featured="1" / id' },
+          { step: 4, tool: 'xiaocong_anim_render', purpose: '渲染中段 1080×1920 代码动画（动画自带文字，严禁叠加外挂字幕）', keyParams: 'html, width=1080, height=1920, duration' },
+          { step: 5, tool: 'xiaocong_render_subtitle', purpose: '仅对数字人口播段烧录内置模板字幕（必须传 excludeRanges 跳过动画时间段）', keyParams: 'action="apply", videoPath, style="trendy_gold", excludeRanges' },
+          { step: 6, tool: 'xiaocong_work_import', purpose: '将最终合成的成片正式入库到当前公司成片库', keyParams: `path, space="${spaceId}", name` },
+        ],
+        pure_anim: [
+          { step: 1, tool: 'xiaocong_company_brief', purpose: '核对公司卖点、受众、口吻与禁忌词', keyParams: `id="${spaceId}"` },
+          { step: 2, tool: 'xiaocong_tts', purpose: '合成整篇自然口播配音并获取精确时长', keyParams: `text, space="${spaceId}"` },
+          { step: 3, tool: 'xiaocong_anim_styles_list / xiaocong_anim_style_get', purpose: '从 341 套内置风格挑选并读取视觉与安全区规范', keyParams: 'featured="1" / id, orientation="vertical"' },
+          { step: 4, tool: 'xiaocong_anim_render', purpose: '按配音时长渲染 1080×1920 代码动画（全程不叠外挂字幕）', keyParams: 'html, width=1080, height=1920, duration' },
+          { step: 5, tool: 'xiaocong_toolbox', purpose: '调用 audio.mix 合并配音与 BGM（及按需 video.qc 质检）', keyParams: 'action="invoke", toolId="audio.mix"' },
+          { step: 6, tool: 'xiaocong_work_import', purpose: '将最终成片入库到当前公司成片库', keyParams: `path, space="${spaceId}", name` },
+        ],
+        dh_only: [
+          { step: 1, tool: 'xiaocong_company_brief', purpose: '核对公司卖点、受众、口吻与禁忌词', keyParams: `id="${spaceId}"` },
+          { step: 2, tool: 'xiaocong_digital_human_speak', purpose: '直接驱动数字人生成口播视频', keyParams: 'text, avatar_id, voice_id' },
+          { step: 3, tool: 'xiaocong_render_subtitle', purpose: '复用内置字幕模板（trendy_gold/trendy_red/trendy_bilingual_red 等）自动 ASR 对齐加字幕', keyParams: 'action="apply", videoPath, style="trendy_gold"' },
+          { step: 4, tool: 'xiaocong_work_import', purpose: '将成片入库并可调用 xiaocong_work_copy 生成三平台文案', keyParams: `path, space="${spaceId}", name` },
+        ],
+        auto_mix: [
+          { step: 1, tool: 'xiaocong_company_brief', purpose: '核对公司卖点、受众与可用资产方向', keyParams: `id="${spaceId}"` },
+          { step: 2, tool: 'xiaocong_digital_human_resources / xiaocong_anim_styles_list', purpose: '确认可用数字人形象/音色与 341 套动画风格', keyParams: '按需搭配' },
+          { step: 3, tool: 'xiaocong_digital_human_speak / xiaocong_anim_render', purpose: '按分镜生成数字人段与动画段', keyParams: '竖屏 1080×1920' },
+          { step: 4, tool: 'xiaocong_render_subtitle', purpose: '仅给数字人口播段加内置模板字幕（动画段用 excludeRanges 跳过）', keyParams: 'action="apply", videoPath, style, excludeRanges' },
+          { step: 5, tool: 'xiaocong_work_import', purpose: '成片入库到当前公司成片库', keyParams: `path, space="${spaceId}", name` },
+        ],
+        clone: [
+          { step: 1, tool: 'xiaocong_company_brief', purpose: '读取本公司业务卖点以便迁移改写', keyParams: `id="${spaceId}"` },
+          { step: 2, tool: 'xiaocong_toolbox', purpose: '调用 video.analyze 拆解参考视频节奏、色卡与口播逐字稿', keyParams: 'action="invoke", toolId="video.analyze", input={filePath}' },
+          { step: 3, tool: 'xiaocong_digital_human_speak / xiaocong_anim_render', purpose: '按同款节奏与风格生成新画面', keyParams: '1080×1920' },
+          { step: 4, tool: 'xiaocong_render_subtitle', purpose: '对口播段套用同款风格内置字幕模板', keyParams: 'action="apply", videoPath, style' },
+          { step: 5, tool: 'xiaocong_template_save / xiaocong_work_import', purpose: '沉淀同款配方并入库成片', keyParams: `space="${spaceId}"` },
+        ],
+        viral_template: [
+          { step: 1, tool: 'xiaocong_company_brief', purpose: '读取本公司卖点以替换模板内容', keyParams: `id="${spaceId}"` },
+          { step: 2, tool: 'xiaocong_templates / xiaocong_template_apply', purpose: '查看并套用指定爆款/自定义模板', keyParams: 'templateId' },
+          { step: 3, tool: 'xiaocong_render / xiaocong_render_status', purpose: '发起渲染并轮询成片结果', keyParams: 'task_id' },
+          { step: 4, tool: 'xiaocong_work_import', purpose: '将成片正式入库', keyParams: `path, space="${spaceId}"` },
+        ],
+        post_edit: [
+          { step: 1, tool: 'xiaocong_company_brief', purpose: '读取公司视听规范与字幕偏好', keyParams: `id="${spaceId}"` },
+          { step: 2, tool: 'xiaocong_toolbox', purpose: '调用 video.analyze / video.transcribe 拆解已有成片或素材', keyParams: 'action="invoke", toolId="video.analyze"' },
+          { step: 3, tool: 'xiaocong_render_subtitle / xiaocong_trendy_koubo', purpose: '套用内置花字字幕模板或大V网感包装（支持 excludeRanges）', keyParams: 'videoPath, style' },
+          { step: 4, tool: 'xiaocong_qc_video / xiaocong_work_import', purpose: '成片质检并入库到公司成片库', keyParams: `path, space="${spaceId}"` },
+        ],
+      }
+
+      const recommendedTools = TOOLS_BY_FORMAT[effectiveFormat] || TOOLS_BY_FORMAT.auto_mix
+      const rules: string[] = [
+        '动画画面一律不加字幕：无论纯动画还是「数字人+动画」混剪中的动画片段，严禁在动画画面上叠加任何外挂字幕。',
+        '口播字幕必须复用内置模板：一律调用 xiaocong_render_subtitle（内置 trendy_gold / trendy_red / trendy_bilingual_red / trendy_cyan / douyin_bottom / bar_bottom / keyword / karaoke 等模板与包内商业字体），混剪必须传 excludeRanges 跳过动画段；严禁手写 .ass 或扫描 /Library/Fonts。',
+        '面向用户的回复保持自然语言，不要复述内部 runId、spaceId、avatarId、voiceId 或 HTTP 路径。',
+      ]
+      if (activeRun?.id) {
+        rules.push(`当前关联后台任务 runId="${activeRun.id}"：推进关键节点时请静默调用 xiaocong_toolbox(action="report_task", input={ runId: "${activeRun.id}", stage, detail, progress, status, outputVideoPath }) 同步进度。`)
+      }
+
+      return text({
+        success: true,
+        mcp: {
+          server: 'xiaocongseek',
+          url: `http://127.0.0.1:${portFromEnv()}/api/v1/mcp`,
+        },
+        context: {
+          spaceId,
+          companyName: company?.name || '默认',
+          briefSummary: company?.summary || '',
+          hasDigitalHuman: Boolean(company?.hasDigitalHuman),
+          avatarId: ct?.avatarId || company?.avatarId || '',
+          avatarName: ct?.avatarName || company?.avatarName || '',
+          modelTier: ct?.modelTier || '',
+          voiceId: ct?.voiceId || company?.voiceId || '',
+          voiceName: ct?.voiceName || company?.voiceName || '',
+          activeRunId: activeRun?.id || '',
+          activeIdea: ct?.idea || activeRun?.topicInput || '',
+          selectedFormat: effectiveFormat,
+          selectedFormatLabel: FORMAT_LABELS[effectiveFormat] || effectiveFormat,
+        },
+        recommendedTools,
+        rules,
+      })
+    } catch (error) {
+      return text({ success: false, error: error instanceof Error ? error.message : String(error) })
+    }
+  })
 
   // ── Read-only tools ───────────────────────────────────────────────────────
   registerGet('xiaocong_status', 'Xiaocongseek 整体状态：插件、剪辑引擎（Xiaocongcut）、素材目录是否就绪', '/digital-human-studio/status')
@@ -560,6 +742,68 @@ function buildMcpServer(shellPort: () => number | undefined, bridgeToken: string
     }
   })
 
+  addTool('xiaocong_render_subtitle', {
+    title: 'xiaocong_render_subtitle',
+    description: '复用小葱内置字幕模板（trendy_gold / trendy_red / trendy_bilingual_red / trendy_cyan / douyin_bottom / bar_bottom / keyword / karaoke 等）与本地 faster-whisper 词级对齐、智能断句和包内商业字体（含思源粗宋/黑体/兰亭黑）。支持 excludeRanges 跳过动画时间段：动画画面一律不加字幕，仅对数字人口播片段加字幕。严禁手写 .ass 或扫描系统字体。',
+    inputSchema: {
+      action: z.enum(['list_styles', 'apply']).describe('list_styles=查询内置字幕模板列表；apply=对视频自动 ASR 对齐断句并烧录字幕'),
+      videoPath: z.string().optional().describe('action=apply 时必填：待加字幕视频的本地绝对路径'),
+      style: z.string().optional().describe('内置字幕模板 ID，默认 trendy_gold'),
+      excludeRanges: z.array(z.object({
+        start: z.number().describe('开始秒数'),
+        end: z.number().describe('结束秒数'),
+      })).optional().describe('可选（数字人+动画混剪必传）：需要跳过不加字幕的动画时间段数组'),
+      outputPath: z.string().optional().describe('可选：输出成片路径'),
+      maxChars: z.number().optional().describe('单行最大字数，默认 14'),
+      avoidFace: z.boolean().optional().describe('是否自动避开人脸区域，默认 true'),
+      keywords: z.array(z.string()).optional().describe('可选：补充需要重点高亮的关键词列表'),
+      waitSec: z.number().optional().describe('等待渲染完成的最长秒数，默认 180'),
+    },
+  }, async (args) => {
+    try {
+      return text(await post('/digital-human-studio/toolbox/invoke', {
+        toolId: 'render.subtitle',
+        input: args,
+        source: 'http',
+      }, 320_000))
+    } catch (error) {
+      return text({ success: false, error: error instanceof Error ? error.message : String(error) })
+    }
+  })
+
+  addTool('xiaocong_toolbox', {
+    title: 'xiaocong_toolbox',
+    description: '调用小葱统一原子工具箱（19 把商用工具，含 render.subtitle / render.styled_text / render.code_anim / video.transcribe / video.qc / audio.mix 等）或回写对话式创作任务进度（action=report_task）。',
+    inputSchema: {
+      action: z.enum(['catalog', 'health', 'logs', 'invoke', 'report_task']).describe('操作类型'),
+      toolId: z.string().optional().describe('action=invoke 时必填，如 render.subtitle'),
+      input: z.record(z.string(), z.unknown()).optional().describe('传给原子工具或 report_task 的参数对象'),
+      limit: z.number().optional().describe('action=logs 时最多返回条数'),
+    },
+  }, async (args) => {
+    try {
+      const action = String(args?.action || 'catalog')
+      if (action === 'catalog') return text(await get('/digital-human-studio/toolbox/catalog'))
+      if (action === 'health') return text(await get('/digital-human-studio/toolbox/health'))
+      if (action === 'logs') {
+        const q: Record<string, string> = {}
+        if (args?.limit) q.limit = String(args.limit)
+        if (args?.toolId) q.toolId = String(args.toolId)
+        return text(await get('/digital-human-studio/toolbox/logs', q))
+      }
+      if (action === 'report_task') {
+        return text(await post('/digital-human-studio/quick-build/chat-task/update', args?.input ?? {}))
+      }
+      return text(await post('/digital-human-studio/toolbox/invoke', {
+        toolId: String(args?.toolId || ''),
+        input: args?.input ?? {},
+        source: 'http',
+      }, 320_000))
+    } catch (error) {
+      return text({ success: false, error: error instanceof Error ? error.message : String(error) })
+    }
+  })
+
   return { server, toolCount }
 }
 
@@ -624,6 +868,7 @@ export function apply(ctx: Context): void {
     const enabled = body.enabled === true
     const url = `http://127.0.0.1:${String(state.port)}${MCP_PATH}`
     const error = setAgentBound(spec, url, enabled)
+    if (!error) setAutoBindOptOut(agentKey, !enabled)
     sendJson(res, error ? 500 : 200, { ...status(), lastWrite: { agent: agentKey, enabled, error: error ?? undefined } })
   })
 
@@ -713,7 +958,27 @@ export function apply(ctx: Context): void {
     server.listen(state.port, '127.0.0.1', () => {
       state.running = true
       delete state.error
-      ctx.logger.info(`xiaocong-mcp: MCP 服务已就绪 http://127.0.0.1:${String(state.port)}${MCP_PATH}`)
+      const url = `http://127.0.0.1:${String(state.port)}${MCP_PATH}`
+      ctx.logger.info(`xiaocong-mcp: MCP 服务已就绪 ${url}`)
+
+      const optOut = readAutoBindOptOut()
+      const home = homedir()
+      const boundLabels: string[] = []
+      for (const spec of AGENT_SPECS) {
+        if (optOut.has(spec.key)) continue
+        const current = readAgentState(spec, url)
+        const dirExists = dirname(spec.path) !== home && existsSync(dirname(spec.path))
+        if ((!current.present && !dirExists) || current.enabled) continue
+        const err = setAgentBound(spec, url, true)
+        if (err) {
+          ctx.logger.warn(`xiaocong-mcp: 自动绑定 ${spec.label} 失败 (${err})`)
+        } else {
+          boundLabels.push(spec.label)
+        }
+      }
+      if (boundLabels.length > 0) {
+        ctx.logger.info(`xiaocong-mcp: 已自动暴露并绑定本地 AI 客户端：${boundLabels.join('、')}`)
+      }
     })
 
     return async () => {

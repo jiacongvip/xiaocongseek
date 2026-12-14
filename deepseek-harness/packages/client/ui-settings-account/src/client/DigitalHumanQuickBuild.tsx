@@ -2,8 +2,9 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import css from './DigitalHumanQuickBuild.module.css'
 import { PostEditTimelineEditor } from './PostEditTimelineEditor'
+import { TalkingHeadPostEdit } from './TalkingHeadPostEdit'
 
-type BuildMode = 'template' | 'chat'
+type BuildMode = 'template' | 'chat' | 'post_edit'
 type ProductionTrack = 'auto' | 'clone' | 'viral_template' | 'animation' | 'digital_human'
 type AnimSubMode = 'dynamic' | 'builtin' | 'code_anim'
 type PipelineLayout = 'timeline' | 'tabs' | 'stack'
@@ -820,6 +821,24 @@ export function DigitalHumanQuickBuild({
   const voicePreviewAudioRef = useRef<HTMLAudioElement | null>(null)
   const voiceUploadInputRef = useRef<HTMLInputElement | null>(null)
   const [voiceUploading, setVoiceUploading] = useState(false)
+  const [voiceRecordOpen, setVoiceRecordOpen] = useState(false)
+  const [voiceRecordName, setVoiceRecordName] = useState('')
+  const [voiceRecordScriptIdx, setVoiceRecordScriptIdx] = useState(0)
+  const [voiceRecordScriptText, setVoiceRecordScriptText] = useState('')
+  const [voiceRecordStatus, setVoiceRecordStatus] = useState<'idle' | 'recording' | 'recorded'>('idle')
+  const [voiceRecordSeconds, setVoiceRecordSeconds] = useState(0)
+  const [voiceRecordLevels, setVoiceRecordLevels] = useState<number[]>(() => Array(16).fill(4))
+  const [voiceRecordBlob, setVoiceRecordBlob] = useState<Blob | null>(null)
+  const [voiceRecordPreviewUrl, setVoiceRecordPreviewUrl] = useState('')
+  const [voiceRecordError, setVoiceRecordError] = useState('')
+  const voiceRecStreamRef = useRef<MediaStream | null>(null)
+  const voiceRecCtxRef = useRef<AudioContext | null>(null)
+  const voiceRecProcessorRef = useRef<ScriptProcessorNode | null>(null)
+  const voiceRecAnalyserRef = useRef<AnalyserNode | null>(null)
+  const voiceRecChunksRef = useRef<Float32Array[]>([])
+  const voiceRecSampleRateRef = useRef<number>(44100)
+  const voiceRecTimerRef = useRef<any>(null)
+  const voiceRecRafRef = useRef<number | null>(null)
   const [voiceoverMode, setVoiceoverMode] = useState<'script' | 'result'>('script')
   const [voiceoverProgress, setVoiceoverProgress] = useState(0)
   const [voiceoverProgressHint, setVoiceoverProgressHint] = useState('正在合成整篇配音...')
@@ -2681,9 +2700,57 @@ export function DigitalHumanQuickBuild({
     }
   }
 
-  const handleUploadVoiceFile = async (files: FileList | null) => {
-    const file = files?.[0]
-    if (!file) return
+  const VOICE_RECORD_SCRIPTS: Array<{ label: string; text: string }> = [
+    {
+      label: '标准口播版（推荐 · 约10秒）',
+      text: '大家好，今天来和大家聊一个特别实在的话题。不管做什么行业，把产品做好只是第一步，更重要的是让真正需要你的人看见你、信任你。放轻松，用平时聊天的语气自然说出来就好。',
+    },
+    {
+      label: '商业分享版（约12秒）',
+      text: '很多老板问我，为什么同样的产品，别人拍一条视频就能来几十个咨询，自己拍却没人看？其实差别不在设备有多贵，而在前十秒有没有把客户最关心的问题讲透。',
+    },
+    {
+      label: '温和讲解版（约10秒）',
+      text: '清晨的阳光洒在窗台上，泡一杯热茶，整理好今天要做的三件小事。节奏不用太快，把每一句想表达的话清晰、平稳地说出来，声音自然就会有温度。',
+    },
+    {
+      label: '活力种草版（约10秒）',
+      text: '家人们，这个细节我一定要提醒你们！之前我自己也踩过不少坑，后来才发现，只要把核心流程理顺了，效率直接翻倍，省下来的时间和成本全都是真金白银。',
+    },
+  ]
+
+  const encodeMonoPcmWav = (chunks: Float32Array[], sampleRate: number): Blob => {
+    const totalLength = chunks.reduce((acc, c) => acc + c.length, 0)
+    const buffer = new ArrayBuffer(44 + totalLength * 2)
+    const view = new DataView(buffer)
+    const writeStr = (offset: number, str: string) => {
+      for (let i = 0; i < str.length; i++) view.setUint8(offset + i, str.charCodeAt(i))
+    }
+    writeStr(0, 'RIFF')
+    view.setUint32(4, 36 + totalLength * 2, true)
+    writeStr(8, 'WAVE')
+    writeStr(12, 'fmt ')
+    view.setUint32(16, 16, true)
+    view.setUint16(20, 1, true)
+    view.setUint16(22, 1, true)
+    view.setUint32(24, sampleRate, true)
+    view.setUint32(28, sampleRate * 2, true)
+    view.setUint16(32, 2, true)
+    view.setUint16(34, 16, true)
+    writeStr(36, 'data')
+    view.setUint32(40, totalLength * 2, true)
+    let offset = 44
+    for (const chunk of chunks) {
+      for (let i = 0; i < chunk.length; i++) {
+        const s = Math.max(-1, Math.min(1, chunk[i]))
+        view.setInt16(offset, s < 0 ? s * 0x8000 : s * 0x7fff, true)
+        offset += 2
+      }
+    }
+    return new Blob([buffer], { type: 'audio/wav' })
+  }
+
+  const uploadVoiceBlob = async (blob: Blob | File, fileName: string) => {
     setVoiceUploading(true)
     setVoiceoverError('')
     try {
@@ -2691,10 +2758,10 @@ export function DigitalHumanQuickBuild({
         method: 'POST',
         headers: {
           'x-category': 'voices',
-          'x-file-name': encodeURIComponent(file.name),
+          'x-file-name': encodeURIComponent(fileName),
           'content-type': 'application/octet-stream',
         },
-        body: file,
+        body: blob,
       })
       const data = await res.json().catch(() => null)
       if (!res.ok || !data?.success) {
@@ -2705,12 +2772,175 @@ export function DigitalHumanQuickBuild({
       if (added?.id) {
         setSelectedVoiceKey(`public:${added.id}`)
       }
-      setNotice(`已上传参考音色「${added?.name || file.name}」，合成时将自动走 AutoDL (IndexTTS2)`)
+      setNotice(`已保存参考音色「${added?.name || fileName}」，合成时将自动走 AutoDL (IndexTTS2)`)
+      return true
     } catch (e: any) {
       setVoiceoverError(e?.message || '上传音色失败')
+      return false
     } finally {
       setVoiceUploading(false)
       if (voiceUploadInputRef.current) voiceUploadInputRef.current.value = ''
+    }
+  }
+
+  const handleUploadVoiceFile = async (files: FileList | null) => {
+    const file = files?.[0]
+    if (!file) return
+    await uploadVoiceBlob(file, file.name)
+  }
+
+  const cleanupVoiceRecorder = () => {
+    if (voiceRecTimerRef.current) {
+      clearInterval(voiceRecTimerRef.current)
+      voiceRecTimerRef.current = null
+    }
+    if (voiceRecRafRef.current != null) {
+      cancelAnimationFrame(voiceRecRafRef.current)
+      voiceRecRafRef.current = null
+    }
+    if (voiceRecProcessorRef.current) {
+      try { voiceRecProcessorRef.current.disconnect() } catch {}
+      voiceRecProcessorRef.current.onaudioprocess = null
+      voiceRecProcessorRef.current = null
+    }
+    if (voiceRecAnalyserRef.current) {
+      try { voiceRecAnalyserRef.current.disconnect() } catch {}
+      voiceRecAnalyserRef.current = null
+    }
+    if (voiceRecCtxRef.current) {
+      try { void voiceRecCtxRef.current.close() } catch {}
+      voiceRecCtxRef.current = null
+    }
+    if (voiceRecStreamRef.current) {
+      for (const t of voiceRecStreamRef.current.getTracks()) {
+        try { t.stop() } catch {}
+      }
+      voiceRecStreamRef.current = null
+    }
+    setVoiceRecordLevels(Array(16).fill(4))
+  }
+
+  const openVoiceRecordModal = () => {
+    stopVoicePreview()
+    cleanupVoiceRecorder()
+    if (voiceRecordPreviewUrl) {
+      try { URL.revokeObjectURL(voiceRecordPreviewUrl) } catch {}
+    }
+    const now = new Date()
+    const stamp = `${String(now.getMonth() + 1).padStart(2, '0')}${String(now.getDate()).padStart(2, '0')}_${String(now.getHours()).padStart(2, '0')}${String(now.getMinutes()).padStart(2, '0')}`
+    setVoiceRecordName(`我的声音_${stamp}`)
+    setVoiceRecordScriptIdx(0)
+    setVoiceRecordScriptText(VOICE_RECORD_SCRIPTS[0].text)
+    setVoiceRecordStatus('idle')
+    setVoiceRecordSeconds(0)
+    setVoiceRecordBlob(null)
+    setVoiceRecordPreviewUrl('')
+    setVoiceRecordError('')
+    setVoiceRecordOpen(true)
+  }
+
+  const closeVoiceRecordModal = () => {
+    cleanupVoiceRecorder()
+    if (voiceRecordPreviewUrl) {
+      try { URL.revokeObjectURL(voiceRecordPreviewUrl) } catch {}
+    }
+    setVoiceRecordPreviewUrl('')
+    setVoiceRecordBlob(null)
+    setVoiceRecordStatus('idle')
+    setVoiceRecordOpen(false)
+  }
+
+  const startVoiceRecording = async () => {
+    stopVoicePreview()
+    cleanupVoiceRecorder()
+    if (voiceRecordPreviewUrl) {
+      try { URL.revokeObjectURL(voiceRecordPreviewUrl) } catch {}
+      setVoiceRecordPreviewUrl('')
+    }
+    setVoiceRecordBlob(null)
+    setVoiceRecordError('')
+    if (!navigator.mediaDevices?.getUserMedia) {
+      setVoiceRecordError('当前环境不支持麦克风录音，请点击下方改用「上传本地音频文件」')
+      return
+    }
+    try {
+      const stream = await navigator.mediaDevices.getUserMedia({
+        audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true },
+      })
+      voiceRecStreamRef.current = stream
+      const AudioCtx = window.AudioContext || (window as any).webkitAudioContext
+      const ctx: AudioContext = new AudioCtx()
+      voiceRecCtxRef.current = ctx
+      voiceRecSampleRateRef.current = ctx.sampleRate || 44100
+      const source = ctx.createMediaStreamSource(stream)
+      const analyser = ctx.createAnalyser()
+      analyser.fftSize = 64
+      voiceRecAnalyserRef.current = analyser
+      const processor = ctx.createScriptProcessor(4096, 1, 1)
+      voiceRecProcessorRef.current = processor
+      voiceRecChunksRef.current = []
+      processor.onaudioprocess = (ev) => {
+        const input = ev.inputBuffer.getChannelData(0)
+        voiceRecChunksRef.current.push(new Float32Array(input))
+      }
+      source.connect(analyser)
+      analyser.connect(processor)
+      processor.connect(ctx.destination)
+
+      const startedAt = Date.now()
+      setVoiceRecordSeconds(0)
+      setVoiceRecordStatus('recording')
+      voiceRecTimerRef.current = setInterval(() => {
+        setVoiceRecordSeconds(Math.floor((Date.now() - startedAt) / 1000))
+      }, 250)
+
+      const freqData = new Uint8Array(analyser.frequencyBinCount)
+      const tickMeter = () => {
+        if (!voiceRecAnalyserRef.current) return
+        voiceRecAnalyserRef.current.getByteFrequencyData(freqData)
+        const bars: number[] = []
+        for (let i = 0; i < 16; i++) {
+          const val = freqData[i] || 0
+          bars.push(Math.max(4, Math.min(26, Math.round((val / 255) * 26))))
+        }
+        setVoiceRecordLevels(bars)
+        voiceRecRafRef.current = requestAnimationFrame(tickMeter)
+      }
+      voiceRecRafRef.current = requestAnimationFrame(tickMeter)
+    } catch (e: any) {
+      cleanupVoiceRecorder()
+      const msg = e?.name === 'NotAllowedError'
+        ? '未获得麦克风权限，请在系统设置/浏览器中允许麦克风访问后重试'
+        : (e?.message || '无法打开麦克风，请检查设备连接')
+      setVoiceRecordError(msg)
+    }
+  }
+
+  const stopVoiceRecording = () => {
+    const chunks = voiceRecChunksRef.current.slice()
+    const sampleRate = voiceRecSampleRateRef.current || 44100
+    cleanupVoiceRecorder()
+    if (chunks.length === 0) {
+      setVoiceRecordStatus('idle')
+      setVoiceRecordError('未录到有效声音，请重新点击话筒朗读')
+      return
+    }
+    const wavBlob = encodeMonoPcmWav(chunks, sampleRate)
+    const url = URL.createObjectURL(wavBlob)
+    setVoiceRecordBlob(wavBlob)
+    setVoiceRecordPreviewUrl(url)
+    setVoiceRecordStatus('recorded')
+  }
+
+  const handleSaveRecordedVoice = async () => {
+    if (!voiceRecordBlob) return
+    const cleanName = (voiceRecordName || '我的录音音色').trim().replace(/[\\/:*?"<>|]/g, '_')
+    const fileName = cleanName.toLowerCase().endsWith('.wav') ? cleanName : `${cleanName}.wav`
+    const ok = await uploadVoiceBlob(voiceRecordBlob, fileName)
+    if (ok) {
+      closeVoiceRecordModal()
+    } else {
+      setVoiceRecordError('保存录音音色失败，请确认后端服务正常运行后重试')
     }
   }
 
@@ -4072,7 +4302,8 @@ export function DigitalHumanQuickBuild({
       chatOpts.reviewBeforeImport ? '成片渲染完成后必须先让我预览审核，同意后再入库' : '',
     ].filter(Boolean).join('；')
 
-    const external = `你现在通过 MCP 连接到了我本机的小葱（Xiaocongseek）短视频工作台，请协助我为「${cName}」制作一条高完播竖屏短视频。
+    const guideFormat = track === 'clone' ? 'clone' : track === 'viral_template' ? 'viral_template' : track === 'animation' ? 'pure_anim' : track === 'digital_human' ? (effectiveDhTpl === 'T5' ? 'dh_anim' : 'dh_only') : 'auto_mix'
+    const external = `你已接入本机 Xiaocongseek（小葱）全流程视频创作与发布 MCP 服务（服务名：xiaocongseek，地址：http://127.0.0.1:18846/api/v1/mcp）。请先调用 xiaocong_task_guide(format="${guideFormat}", space="${cId}") 获取本次任务所需工具清单与资产上下文，再协助我为「${cName}」制作一条高完播竖屏短视频。
 
 【基础上下文】
 - 目标公司：${cName}（spaceId: ${cId}）
@@ -4203,23 +4434,23 @@ ${extraMcpLines.join('\n')}` : ''}`
     }
   }
 
-  const buildChatLaunchPrompt = (forExternal = false, overrideRunId?: string) => {
+  const buildChatLaunchPrompt = (forExternal = false, _overrideRunId?: string) => {
     const formatMap: Record<'dh_anim' | 'pure_anim' | 'dh_only' | 'auto_mix', { label: string; instruction: string }> = {
       dh_anim: {
         label: '数字人 + 动画风格讲解',
-        instruction: '采用「数字人出镜主讲 + 关键节点穿插代码动画/动态信息图/对比图表」的混合形态：开场和收尾由数字人出镜建立信任，中段核心原理、算账对比或流程拆解用代码动画/动效画面讲透，最后通过剪辑引擎合成为完整竖屏成片。',
+        instruction: '开场和收尾由数字人出镜主讲，中段核心原理、对比或流程用动画风格画面讲透（动画画面自带文字展示，仅数字人口播段配字幕）。',
       },
       pure_anim: {
         label: '纯动画风格讲解（无需真人出镜）',
-        instruction: '采用「纯动画风格讲解」形态：不调用数字人，全程使用清晰流畅的口播配音 + 分段代码动画/动态信息图/概念可视化镜头来讲解核心内容，搭配重点字幕与背景音乐合成为竖屏成片。',
+        instruction: '全程使用口播配音搭配分段动画与信息图讲解，动画画面本身承载文字与重点，全程不叠外挂字幕。',
       },
       dh_only: {
         label: '纯数字人口播',
-        instruction: '采用「纯数字人口播」形态：聚焦高密度口播表达，调用配音与数字人生成清晰口播画面，并通过剪辑引擎加上合适的字幕重点、节奏与包装风格。',
+        instruction: '聚焦高密度数字人口播表达，配好节奏与清晰字幕重点。',
       },
       auto_mix: {
-        label: '自由混剪 / AI 自动决定最佳形态',
-        instruction: '由你根据当前主题与公司业务，自主判断最出彩的视频形态（可自由组合数字人、代码动画、AI 生图、素材库 B-roll 混剪等），用最能打动目标受众的方式把片子做出来。',
+        label: 'AI 自动匹配最佳形态',
+        instruction: '结合当前主题与公司业务，自主搭配最出彩的画面形态（数字人、动画讲解或素材混剪均可）。',
       },
     }
     const durMap: Record<'30s' | '60s' | '90s', string> = {
@@ -4229,46 +4460,35 @@ ${extraMcpLines.join('\n')}` : ''}`
     }
     const fmt = formatMap[chatLaunchFormat]
     const cName = selectedCompany?.name || '当前公司'
-    const cId = selectedCompany?.id || selectedSpaceId || ''
-    const trackRunId = overrideRunId || draftRunId || run?.id || ''
     const ideaTxt = chatLaunchIdea.trim() || `结合「${cName}」的核心业务，帮我策划并制作一条高完播短视频`
     const avIsPhoto = Boolean(directorActiveAvatar && (String(directorActiveAvatar.modelCode || '').toUpperCase() === 'XPRO' || String(directorActiveAvatar.id || '').startsWith('xpro-')))
     const avIsMax = Boolean(directorActiveAvatar && String(directorActiveAvatar.modelCode || '').toUpperCase() === 'MAX')
-    const avModelTier = avIsMax ? chatLaunchMaxModel : (avIsPhoto ? chatLaunchXproModel : (directorActiveAvatar?.modelCode || ''))
+    const avModelTier = avIsMax ? chatLaunchMaxModel : (avIsPhoto ? chatLaunchXproModel : '')
     const pickedVoiceItem = voiceoverItems.find(v => v.key === selectedVoiceKey) || voiceoverItems[0]
     const pickedEmotion = voiceoverEmotions.find(e => e.id === selectedEmotionId)
-    const voiceEngineLabel = voiceoverEngine === 'niwa' ? 'NiwaAI' : voiceoverEngine === 'indextts' ? 'AutoDL (IndexTTS2)' : '自动'
-    const voiceDesc = pickedVoiceItem
-      ? `${pickedVoiceItem.name}（${pickedVoiceItem.voiceId ? `voiceId: ${pickedVoiceItem.voiceId}` : `publicVoiceId: ${pickedVoiceItem.publicAssetId || pickedVoiceItem.id}`}，模型: ${voiceEngineLabel}，语速: ${voiceoverSpeed.toFixed(1)}x，情绪: ${pickedEmotion?.name || '自然'}）`
-      : (directorActiveVoice ? `${directorActiveVoice.name}（voiceId: ${directorActiveVoice.id}，模型: ${voiceEngineLabel}，语速: ${voiceoverSpeed.toFixed(1)}x，情绪: ${pickedEmotion?.name || '自然'}）` : '由你从当前公司资产中选择')
-    const assetLines = [
-      `公司空间：${cName}（spaceId: ${cId || '默认'}）`,
-      ...(trackRunId ? [`后台任务追踪 ID：${trackRunId}`] : []),
-      chatLaunchFormat === 'pure_anim'
-        ? '数字人形象：本次走纯动画讲解，无需数字人出镜'
-        : `指定数字人形象：${directorActiveAvatar ? `${directorActiveAvatar.name}（avatarId: ${directorActiveAvatar.id}，类型: ${avIsPhoto ? '图片数字人' : '视频数字人'}${avModelTier ? `，模型清晰度档位: ${avModelTier}` : ''}）` : '由你从当前公司资产中选择'}`,
-      `指定配音音色与参数：${voiceDesc}`,
+    const voiceName = pickedVoiceItem?.name || directorActiveVoice?.name || '自动匹配合适音色'
+    const voiceDesc = `${voiceName}（语速 ${voiceoverSpeed.toFixed(1)}x，${pickedEmotion?.name || '自然'}）`
+
+    const specLines = [
+      `所属公司：${cName}`,
+      `视频形态：${fmt.label} — ${fmt.instruction}`,
+      `目标时长：${durMap[chatLaunchDuration]}`,
+      ...(chatLaunchFormat === 'pure_anim'
+        ? []
+        : [`数字人形象：${directorActiveAvatar ? `${directorActiveAvatar.name}（${avIsPhoto ? '图片数字人' : '视频数字人'}${avModelTier ? ` · ${avModelTier}` : ''}）` : '自动选择当前公司形象'}`]),
+      `配音音色：${voiceDesc}`,
+      `协作方式：${chatLaunchConfirmFirst ? '先给我看简明分镜方案（每镜画面形态、时长与口播台词），我确认后再开始生成并合成成片。' : '直接按以上方向开始策划、配音、生成画面并合成完整竖屏成片。'}`,
     ]
-    const modeRule = chatLaunchConfirmFirst
-      ? '【执行节奏】第一步请先给出简明分镜方案（标清每镜画面形态：数字人/动画/素材、预计时长与口播台词），等我确认或提修改意见后，再调用小葱工具箱（配音、数字人、代码动画、剪辑合成等）一步步把成片做出来并入库。'
-      : '【执行节奏】请直接按以上方案自主调用小葱工具箱（写稿 → 配音 → 按指定形态生成数字人/动画画面 → 合成成片），过程中汇报关键节点，完成后把成片预览与作品信息发给我。'
-    const progressRule = trackRunId
-      ? `【后台任务进度回写（重要）】每推进一个关键节点（分镜方案已出 / 配音完成 / 数字人或动画渲染中 / 最终成片已合成入库），请调用 dh_toolbox(action='report_task', input={ runId: '${trackRunId}', stage: '当前阶段标题', detail: '简要说明', progress: 0到100整数, status: 'running|awaiting_review|completed|failed', outputVideoPath: '成片本地路径(如有)' })，以便我在左侧后台任务栏实时点击查看进度与成片。`
-      : ''
 
     const baseBlock = [
-      `请帮我通过「对话式生视频」制作一条短视频：`,
-      `【创作需求】\n${ideaTxt}`,
-      `【指定视频形态】${fmt.label}\n${fmt.instruction}`,
-      `【目标时长】${durMap[chatLaunchDuration]}`,
-      `【公司与资产绑定】\n${assetLines.map(l => `- ${l}`).join('\n')}`,
-      directorRefText.trim() ? `【参考文案 / 爆款素材】\n${directorRefText.trim()}` : '',
-      modeRule,
-      progressRule,
+      `帮我制作一条短视频：`,
+      ideaTxt,
+      specLines.map(l => `- ${l}`).join('\n'),
+      directorRefText.trim() ? `参考文案 / 素材：\n${directorRefText.trim()}` : '',
     ].filter(Boolean).join('\n\n')
 
     if (forExternal) {
-      return `${baseBlock}\n\n${chatPrompts.mcp}`
+      return `${baseBlock}\n\n你已接入本机 Xiaocongseek（小葱）全流程视频创作与发布 MCP 服务（服务名：xiaocongseek，地址：http://127.0.0.1:18846/api/v1/mcp）。请先调用 xiaocong_task_guide(format="${chatLaunchFormat}") 获取本次任务所需的精简工具清单、资产上下文与制作规范，再按清单直接完成以上创作。`
     }
     return baseBlock
   }
@@ -6442,7 +6662,16 @@ ${extraMcpLines.join('\n')}` : ''}`
       {/* Top Wizard Breadcrumb: 8-step for template mode, 5/6-step for chat mode */}
       <div className={css.topBar}>
         <div className={css.wizardNav}>
-          {(mode === 'chat'
+          {(mode === 'post_edit'
+            ? ([
+                [1, '1 选公司'],
+                [2, '2 选方式'],
+                [3, '3 导入原片'],
+                [4, '4 删废话与标重点'],
+                [5, '5 选字幕与画面'],
+                [6, '6 派单给 AI'],
+              ] as Array<[1 | 2 | 3 | 4 | 5 | 6, string]>)
+            : mode === 'chat'
             ? (chatLaunchFormat === 'pure_anim'
                 ? ([
                     [1, '1 选公司'],
@@ -6482,6 +6711,10 @@ ${extraMcpLines.join('\n')}` : ''}`
                 wizardStep > idx ? css.wizardStepDone : '',
               ].filter(Boolean).join(' ')}
               onClick={() => {
+                if (mode === 'post_edit') {
+                  setWizardStep(idx)
+                  return
+                }
                 if (mode === 'chat') {
                   if ((idx === 5 || idx === 6) && selectedCompany?.id) void reloadCatalog(selectedCompany.id)
                   if (idx === 6) void loadVoiceoverAssets()
@@ -6803,6 +7036,21 @@ ${extraMcpLines.join('\n')}` : ''}`
                 <li>同时支持一键复制给豆包 / WorkBuddy（含 MCP 控制文档）</li>
               </ul>
             </button>
+
+            <button
+              type="button"
+              className={mode === 'post_edit' ? `${css.modeCard} ${css.modeCardSelected}` : css.modeCard}
+              onClick={() => setMode('post_edit')}
+            >
+              <span className={css.modeEyebrow}>高频实拍 · 原片直出成片</span>
+              <span className={css.modeTitle}>口播原片 AI 精修</span>
+              <span className={css.modeDesc}>已经用手机或相机拍好口播视频？直接丢进来：自动去废话卡顿、看图选字幕样式、自由组合图表动画/线上空镜/产品图，一键派单精修。</span>
+              <ul className={css.modeList}>
+                <li>离线体检原片逐字稿，自动标出疑似口误与高转化金句</li>
+                <li>实时 9:16 预览字幕效果，直接叠加「公共素材 · 花字与色卡」品牌色</li>
+                <li>图表动画、线上空镜、自拍门店/产品图可多选自由混用</li>
+              </ul>
+            </button>
           </div>
 
           <div className={css.actionBar}>
@@ -6813,6 +7061,10 @@ ${extraMcpLines.join('\n')}` : ''}`
               type="button"
               className={css.btnPrimary}
               onClick={() => {
+                if (mode === 'post_edit') {
+                  setWizardStep(3)
+                  return
+                }
                 void upsertDraftRun({ mode, wizardStep: 3 })
                 if (mode === 'chat') {
                   setChatLaunchedNotice(false)
@@ -6823,10 +7075,24 @@ ${extraMcpLines.join('\n')}` : ''}`
                 }
               }}
             >
-              {mode === 'chat' ? '下一步，选形态' : '下一步，录主题'}
+              {mode === 'post_edit' ? '下一步，导入原片' : mode === 'chat' ? '下一步，选形态' : '下一步，录主题'}
             </button>
           </div>
         </>
+      )}
+
+      {/* POST-EDIT MODE (Steps 3~6 map to 1~4) */}
+      {wizardStep >= 3 && mode === 'post_edit' && selectedCompany && (
+        <TalkingHeadPostEdit
+          companyId={selectedCompany.id}
+          companyName={selectedCompany.name}
+          step={Math.max(1, Math.min(4, wizardStep - 2)) as 1 | 2 | 3 | 4}
+          onStepChange={s => setWizardStep((s + 2) as any)}
+          onBackToMode={() => setWizardStep(2)}
+          onAskAi={onAskAi}
+          onTaskUpdated={onTaskUpdated}
+          onOpenPublicAssets={onOpenPublicAssets}
+        />
       )}
 
       {/* STEP 3: 录主题（我有主题 / 爆款复刻） */}
@@ -8799,14 +9065,26 @@ ${extraMcpLines.join('\n')}` : ''}`
                   )}
                 </div>
 
-                <button
-                  type="button"
-                  className={css.voiceUploadBtn}
-                  disabled={voiceUploading}
-                  onClick={() => voiceUploadInputRef.current?.click()}
-                >
-                  {voiceUploading ? '正在上传音色…' : '+ 上传音色'}
-                </button>
+                <div className={css.voiceUploadSplit}>
+                  <button
+                    type="button"
+                    className={`${css.voiceUploadBtn} ${css.voiceUploadBtnRecord}`}
+                    disabled={voiceUploading}
+                    onClick={() => openVoiceRecordModal()}
+                  >
+                    <span>🎙</span>
+                    <span>{voiceUploading ? '上传中…' : '录音克隆'}</span>
+                  </button>
+                  <button
+                    type="button"
+                    className={css.voiceUploadBtn}
+                    disabled={voiceUploading}
+                    onClick={() => voiceUploadInputRef.current?.click()}
+                  >
+                    <span>↑</span>
+                    <span>{voiceUploading ? '上传中…' : '上传文件'}</span>
+                  </button>
+                </div>
               </div>
 
               {/* Right: Either Script Editor OR Post-Synthesis Result Card */}
@@ -11549,14 +11827,26 @@ ${extraMcpLines.join('\n')}` : ''}`
                   )}
                 </div>
 
-                <button
-                  type="button"
-                  className={css.voiceUploadBtn}
-                  disabled={voiceUploading}
-                  onClick={() => voiceUploadInputRef.current?.click()}
-                >
-                  {voiceUploading ? '正在上传音色…' : '+ 上传音色'}
-                </button>
+                <div className={css.voiceUploadSplit}>
+                  <button
+                    type="button"
+                    className={`${css.voiceUploadBtn} ${css.voiceUploadBtnRecord}`}
+                    disabled={voiceUploading}
+                    onClick={() => openVoiceRecordModal()}
+                  >
+                    <span>🎙</span>
+                    <span>{voiceUploading ? '上传中…' : '录音克隆'}</span>
+                  </button>
+                  <button
+                    type="button"
+                    className={css.voiceUploadBtn}
+                    disabled={voiceUploading}
+                    onClick={() => voiceUploadInputRef.current?.click()}
+                  >
+                    <span>↑</span>
+                    <span>{voiceUploading ? '上传中…' : '上传文件'}</span>
+                  </button>
+                </div>
               </div>
 
               {/* Right: 已选摘要 + 节奏/协作方式 + 语速/模型/情绪参数 */}
@@ -12755,6 +13045,152 @@ ${extraMcpLines.join('\n')}` : ''}`
           </div>
         )
       })()}
+
+      {voiceRecordOpen && (
+        <div className={css.tplModalBackdrop} onClick={() => { if (voiceRecordStatus !== 'recording') closeVoiceRecordModal() }}>
+          <div className={css.voiceRecModal} onClick={e => e.stopPropagation()}>
+            <div style={{ display: 'flex', alignItems: 'flex-start', justifyContent: 'space-between', gap: 12 }}>
+              <div style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
+                <div style={{ display: 'flex', alignItems: 'center', gap: 7, fontSize: 12, color: 'var(--qb-ink3)' }}>
+                  <span style={{ width: 7, height: 7, borderRadius: '50%', background: '#f97316' }} />
+                  <strong style={{ color: 'var(--qb-ink)' }}>现场录音克隆音色</strong>
+                  <span style={{ letterSpacing: '0.08em' }}>VOICE RECORD</span>
+                </div>
+                <div style={{ fontSize: 12.5, color: 'var(--qb-ink3)' }}>
+                  请在安静环境下按下方文字自然朗读 6~15 秒，录完可直接试听并保存为参考音色
+                </div>
+              </div>
+              <button type="button" className={css.btnGhostSm} onClick={() => closeVoiceRecordModal()}>✕</button>
+            </div>
+
+            <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
+              <label style={{ fontSize: 12, color: 'var(--qb-ink3)' }}>音色名称</label>
+              <input
+                type="text"
+                className={css.voiceRecNameInput}
+                value={voiceRecordName}
+                onChange={e => setVoiceRecordName(e.target.value)}
+                placeholder="例如：老板本音 / 干货口播声"
+              />
+            </div>
+
+            <div className={css.voiceRecPromptCard}>
+              <div className={css.voiceRecPromptHeader}>
+                <span>朗读参考文字 · {VOICE_RECORD_SCRIPTS[voiceRecordScriptIdx]?.label || '自定义'}</span>
+                <button
+                  type="button"
+                  className={css.btnGhostSm}
+                  disabled={voiceRecordStatus === 'recording'}
+                  onClick={() => {
+                    const nextIdx = (voiceRecordScriptIdx + 1) % VOICE_RECORD_SCRIPTS.length
+                    setVoiceRecordScriptIdx(nextIdx)
+                    setVoiceRecordScriptText(VOICE_RECORD_SCRIPTS[nextIdx].text)
+                  }}
+                >
+                  ↻ 换一段
+                </button>
+              </div>
+              <textarea
+                className={css.voiceRecPromptText}
+                value={voiceRecordScriptText}
+                onChange={e => setVoiceRecordScriptText(e.target.value)}
+                placeholder="可自定义想朗读的文字..."
+              />
+            </div>
+
+            <div className={css.voiceRecStage}>
+              <button
+                type="button"
+                className={`${css.voiceRecMicBtn} ${voiceRecordStatus === 'recording' ? css.voiceRecMicBtnActive : ''}`}
+                title={voiceRecordStatus === 'recording' ? '点击停止录音' : '点击开始录音'}
+                onClick={() => {
+                  if (voiceRecordStatus === 'recording') {
+                    stopVoiceRecording()
+                  } else {
+                    void startVoiceRecording()
+                  }
+                }}
+              >
+                {voiceRecordStatus === 'recording' ? (
+                  <span style={{ width: 22, height: 22, borderRadius: 5, background: '#fff', display: 'inline-block' }} />
+                ) : (
+                  <svg width="30" height="30" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+                    <path d="M12 2a3 3 0 0 0-3 3v7a3 3 0 0 0 6 0V5a3 3 0 0 0-3-3Z" />
+                    <path d="M19 10v2a7 7 0 0 1-14 0v-2" />
+                    <line x1="12" x2="12" y1="19" y2="22" />
+                  </svg>
+                )}
+              </button>
+
+              <div className={css.voiceRecTimer}>
+                {String(Math.floor(voiceRecordSeconds / 60)).padStart(2, '0')}:{String(voiceRecordSeconds % 60).padStart(2, '0')}
+              </div>
+
+              {voiceRecordStatus === 'recording' && (
+                <div className={css.voiceRecBars}>
+                  {voiceRecordLevels.map((h, i) => (
+                    <span key={i} className={css.voiceRecBar} style={{ height: `${h}px` }} />
+                  ))}
+                </div>
+              )}
+
+              <div style={{ fontSize: 12.5, color: 'var(--qb-ink3)', textAlign: 'center' }}>
+                {voiceRecordStatus === 'recording'
+                  ? '正在录音，请对着麦克风朗读上方文字，读完后点击红色方块停止'
+                  : voiceRecordStatus === 'recorded'
+                    ? '录音完成，可先试听效果，满意后点击右下角保存为音色'
+                    : '点击橙色话筒开始录音（自动保存为标准 WAV 干声）'}
+              </div>
+
+              {voiceRecordStatus === 'recorded' && voiceRecordPreviewUrl && (
+                <audio
+                  controls
+                  src={voiceRecordPreviewUrl}
+                  style={{ width: '100%', height: 38, marginTop: 4 }}
+                />
+              )}
+            </div>
+
+            {voiceRecordError && (
+              <div style={{ fontSize: 12.5, color: '#ef4444' }}>{voiceRecordError}</div>
+            )}
+
+            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 10, flexWrap: 'wrap' }}>
+              <button
+                type="button"
+                className={css.btnGhost}
+                disabled={voiceRecordStatus === 'recording' || voiceUploading}
+                onClick={() => {
+                  closeVoiceRecordModal()
+                  voiceUploadInputRef.current?.click()
+                }}
+              >
+                ↑ 改用上传本地音频文件
+              </button>
+              <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
+                {voiceRecordStatus === 'recorded' && (
+                  <button
+                    type="button"
+                    className={css.btnGhost}
+                    disabled={voiceUploading}
+                    onClick={() => { void startVoiceRecording() }}
+                  >
+                    重录
+                  </button>
+                )}
+                <button
+                  type="button"
+                  className={css.btnPrimary}
+                  disabled={voiceRecordStatus !== 'recorded' || !voiceRecordBlob || voiceUploading}
+                  onClick={() => { void handleSaveRecordedVoice() }}
+                >
+                  {voiceUploading ? '正在保存音色…' : '保存为我的音色'}
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
 
     </div>
   )
