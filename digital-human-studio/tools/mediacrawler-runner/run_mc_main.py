@@ -85,12 +85,13 @@ def apply_saved_platform_login() -> str:
     import config
 
     wants_visible = (os.environ.get("DH_MC_HEADLESS") or "true").strip().lower() in ("0", "false", "no")
-    if wants_visible and not (os.environ.get("DH_MC_COOKIE_FILE") or "").strip():
-        config.HEADLESS = False
-        config.CDP_HEADLESS = False
+    qr_out_file = (os.environ.get("DH_MC_QR_OUT_FILE") or "").strip()
+    if (wants_visible or qr_out_file) and not (os.environ.get("DH_MC_COOKIE_FILE") or "").strip():
+        config.HEADLESS = not wants_visible
+        config.CDP_HEADLESS = not wants_visible
         config.LOGIN_TYPE = "qrcode"
         config.COOKIES = ""
-        print("[dh-mc-runner] visible QR login requested; skipping saved cookie files", flush=True)
+        print("[dh-mc-runner] QR login requested (in_app=%s visible=%s); skipping saved cookie files" % (bool(qr_out_file), wants_visible), flush=True)
         return "none"
 
     platform = str(getattr(config, "PLATFORM", "") or "").strip().lower()
@@ -311,6 +312,61 @@ def _patch_async_cleanup_no_fallback_close() -> None:
     )
 
 
+def _patch_qrcode_handling() -> None:
+    """Never open macOS Preview via PIL.Image.show(); either write QR to DH_MC_QR_OUT_FILE
+    for in-app display, or fail fast with login_required during headless background search."""
+    import json
+    import time
+
+    try:
+        from PIL import Image as PilImage
+        PilImage.Image.show = lambda self, *a, **kw: None  # type: ignore[method-assign]
+    except Exception:
+        pass
+
+    qr_out_file = (os.environ.get("DH_MC_QR_OUT_FILE") or "").strip()
+    wants_visible = (os.environ.get("DH_MC_HEADLESS") or "true").strip().lower() in ("0", "false", "no")
+
+    def _safe_show_qrcode(qr_code) -> None:
+        if qr_out_file:
+            try:
+                raw = str(qr_code or "").strip()
+                if not raw:
+                    return
+                if raw.startswith("data:image/"):
+                    data_url = raw
+                else:
+                    if "," in raw:
+                        raw = raw.split(",", 1)[1]
+                    data_url = "data:image/png;base64," + raw.strip()
+                os.makedirs(os.path.dirname(os.path.abspath(qr_out_file)), exist_ok=True)
+                tmp_path = qr_out_file + ".tmp"
+                with open(tmp_path, "w", encoding="utf-8") as fh:
+                    json.dump({"dataUrl": data_url, "updatedAt": int(time.time() * 1000)}, fh)
+                os.replace(tmp_path, qr_out_file)
+                print("[dh-mc-runner] captured qrcode to in-app session", flush=True)
+            except Exception as exc:
+                print("[dh-mc-runner] failed to save in-app qrcode: %s" % exc, file=sys.stderr, flush=True)
+            return
+        if not wants_visible:
+            print("[dh-mc-runner] login_required: headless search cannot show qrcode", file=sys.stderr, flush=True)
+            sys.stdout.flush()
+            sys.stderr.flush()
+            os._exit(2)
+        print("[dh-mc-runner] suppressed system Preview qrcode popup", flush=True)
+
+    try:
+        import tools.utils as mc_utils
+        mc_utils.show_qrcode = _safe_show_qrcode  # type: ignore[assignment]
+    except Exception:
+        pass
+    try:
+        import tools.crawler_util as crawler_util
+        crawler_util.show_qrcode = _safe_show_qrcode  # type: ignore[assignment]
+    except Exception:
+        pass
+
+
 def main() -> int:
     root = _mc_root()
     if root not in sys.path:
@@ -323,6 +379,7 @@ def main() -> int:
         return 32
 
     apply_browser_mode()
+    _patch_qrcode_handling()
     _patch_cdp_cleanup_preserve_existing_context()
 
     import cmd_arg

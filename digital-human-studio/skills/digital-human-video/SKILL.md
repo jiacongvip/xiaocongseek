@@ -1,19 +1,19 @@
 ---
 name: digital-human-video
-description: 数字人口播视频。用户说「做个数字人视频」「让数字人讲一段」「用我的形象出个口播」「生成一条播报视频」「这批货让数字人说一下」时使用。串起选形象音色、写口播、提交任务、轮询到成片四步。硬规矩：先用资源库里现成的形象音色，不擅自调克隆；提交后必须轮询 dh_avatar_task 到 SUCCESS 才算完成，不许拿「已提交」当「做好了」。对客户只说人话，不暴露 xdh-、任务 id、轮询这些内部词。
+description: 数字人口播视频。用户说「做个数字人视频」「让数字人讲一段」「用我的形象出个口播」「生成一条播报视频」「这批货让数字人说一下」时使用。先用资源库里现成的形象音色，不擅自克隆。提交后告诉用户正在生成，不要查进度，完成会再送到这条对话。没看到成功结果不许说做好了。
 user-invocable: true
 ---
 
 # 数字人口播视频
 
-四步：**选形象音色 → 写口播 → 提交 → 轮询到成片**。能力全在 `dh_avatar_*` 工具里，走 XiaocongAPI 的 `xdh-*` 模型异步跑。
+四步：**选形象音色 → 写口播 → 提交 → 告诉用户正在生成**。用工具 `dh_avatar`。
 
 ## 第一步 · 看资源库，别急着克隆
 
 形象和音色存在 `~/.dsh/digital-human-assets/library.json`，`avatars` / `voices` 两个数组，每项有 `id`、`name`、`modelCode`。
 
 - **有现成的就用现成的。** 库里没有用户要的形象，再谈克隆。
-- 用户没提"用我的声音/我的形象"，就别调 `dh_avatar_clone_*` —— 克隆要等几分钟，也可能花钱。
+- 用户没提"用我的声音/我的形象"，就别调 `dh_avatar` 的 `clone_avatar` / `clone_voice`。克隆要等几分钟，也可能花钱。
 - 确需克隆：先说清"要传一段素材、大概等几分钟"，等他同意再调；`sample_url` 必须是公网可访问地址，本地文件先用上传工具转成 URL。
 
 ## 第二步 · 写口播
@@ -26,33 +26,27 @@ user-invocable: true
 ## 第三步 · 提交
 
 ```
-dh_avatar_create_video({
-  text: '口播稿',
-  model_code: 'VPro',
-  selected_avatar_model_id: '<资源库里的形象 id>',
-  selected_voice_id: '<资源库里的音色 id>',
-  title: '这批砖别买错'
-})
+dh_avatar
+action: video
+payload:
+  text: 口播稿
+  model_code: VPro
+  selected_avatar_model_id: <资源库里的形象 id>
+  selected_voice_id: <资源库里的音色 id>
+  title: 这批砖别买错
 ```
 
 - `model_code` 是上游档位：视频 `VPro / Pro / Max / XPro`，语音 `SPro / Pro / Max / NWMax`。不填就沿用资源库那个形象自带的 `modelCode`。
-- 只配声音不发视频：`dh_avatar_create_audio`（参数更少，只有 text / voice / language）。
-- 要画面素材（形象图、封面）：`dh_avatar_create_image`，走 `/v1/images/generations`。
+- 只配声音不发视频：`dh_avatar（action 为 audio）`（参数更少，只有 text / voice / language）。
+- 要画面素材（形象图、封面）：`dh_avatar（action 为 image）`，走 `/v1/images/generations`。
 
-## 第四步 · 轮询到成片（最容易偷懒的一步）
+## 第四步 · 告诉用户正在生成
 
-提交返回里有任务 id（字段可能是 `task_id`，也可能是 `id`），拿它查：
+提交后这一轮只说「正在生成」。不要调用 `dh_avatar` 的 `task`，也不要隔几秒再查。完成或失败会再送到这条对话，那时再按结果说话。
 
-```
-dh_avatar_task({ task_id: '<id>' })
-```
-
-状态会依次走：`NOT_START` → `SUBMITTED` → `QUEUED` → `IN_PROGRESS` → `SUCCESS` / `FAILURE`。
-
-- 第一次等 10 秒再查，之后每 15–20 秒一次，连续查最多 5 分钟。
-- `SUCCESS`：取出结果视频地址，交付给用户。
-- `FAILURE`：读失败原因，按下表处理，别原样重试。
-- 超过 5 分钟还是 `IN_PROGRESS`：告诉用户"还在跑，我过会儿再看"，把任务 id 记着继续跟，**不要重提一条**。
+- 送来的结果是成功：取出视频地址，交付给用户。
+- 送来的结果是失败：读失败原因，按下表处理，别原样重试。
+- 用户中途追问「好了没」：可以查一次 `task`，查完就停。
 
 | 失败原因类型 | 怎么办 |
 |---|---|
@@ -64,7 +58,7 @@ dh_avatar_task({ task_id: '<id>' })
 ## 硬规矩
 
 1. **没到 `SUCCESS` 不许说"做好了"。** "已提交"就回"提交了，正在生成"，这是两件事。
-2. **不许把任务 id 甩给用户**让他自己去后台查。你自己轮询。
+2. **不许把任务 id 甩给用户**让他自己去后台查。不要自己轮询。完成会自动送到这条对话。
 3. **一次只交付一条。** 用户要改文案，就重提一条新的，别在旧任务上打补丁。
 4. **不擅自换形象。** 用户指定了就用指定的，哪怕库里有更像的。
 5. **不承诺时长和画质。** 只说"大概 X 秒的口播"，实际时长按生成结果。

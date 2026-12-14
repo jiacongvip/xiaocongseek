@@ -91,8 +91,9 @@ import {
   spaceWorkspace,
   type SpaceStore,
 } from './spaces.js'
-import { platformsFor, refreshPlatforms } from './platform-feed.js'
+import { createSlimQuickEditTool, isLegacyToolSession, rememberLegacyTool, registerSlimStudioTools, schemaSizeReport } from './slim-tools.js'
 import { briefChatPrompts, briefDraftPrompts, listKnowledge, normalizeBriefChat, normalizeBriefDraft, recentKnowledgeText, saveKnowledge } from './brief-ai.js'
+import { modelFromAgent, researchCompanyBrief, setBriefResearchRunner } from './brief-research.js'
 import type { StudioHistoryItem } from './studio-history.js'
 import {
   findAndPatchStudioHistory,
@@ -104,7 +105,7 @@ import {
   taskIdFromResult,
   upsertStudioHistory,
 } from './studio-history.js'
-import { callModel, copyPrompts, coverPromptOf, defaultModelInfo, extractJson, mergeCopyRevision, mergePlatformRevision, normalizeCopy, probeSeconds, revisePlatformPrompts, revisePrompts } from './work-copy.js'
+import { callModel, copyPrompts, coverPromptOf, defaultModelInfo, extractJson, mergeCopyRevision, mergePlatformRevision, normalizeCopy, probeSeconds, readQuickBuildModelRouting, revisePlatformPrompts, revisePrompts } from './work-copy.js'
 import {
   addStudioMaterial,
   findStudioMaterial,
@@ -141,6 +142,7 @@ import {
   parsePlatformMediaLink,
   runPlatformMediaDownload,
   runPlatformKeywordSearch,
+  normalizeSearchPlatform,
   normalizeBrowserMode,
   normalizeCdpPort,
   type MediaCrawlerRuntimeConfig,
@@ -185,7 +187,7 @@ import {
 } from './retro-review.js'
 import { accountMonitor, accountMonitorCapability, mergeSpaceRetroMetrics, spaceAccountWorks, spacePublishedTaskMetrics, syncSpaceAccountWorks } from './account-monitor.js'
 import { diagnoseMcEnv, provisionMcEnv, mcVendorRoot } from './mediacrawler-provision.js'
-import { setupStatus, setupFootprint, installAsrModel, getSetupProgressMap, parseInstallOutputLine, updateSetupProgress } from './setup-center.js'
+import { setupStatus, setupFootprint, probeLiveEnvironment, installAsrModel, getSetupProgressMap, parseInstallOutputLine, updateSetupProgress, buildEnvInstallGuide } from './setup-center.js'
 import {
   listCodeAnimStyles,
   getCodeAnimStyle,
@@ -198,9 +200,6 @@ import {
   getTemplate,
   saveWorkflowTemplate,
   evolveWorkflowTemplate,
-  formatTemplateCenterContext,
-  formatActiveRecipeTemplateContext,
-  formatUnifiedTemplateContext,
   getActiveRecipeTemplate,
   saveActiveRecipeTemplate,
   clearActiveRecipeTemplate,
@@ -208,11 +207,37 @@ import {
   registerTemplateCenterRoutes,
 } from './template-center.js'
 import {
+  duplicateEditTemplateSpec,
+  getEditTemplateProtocolSchema,
+  getEditTemplateSpec,
+  listEditTemplates,
+  saveEditTemplateSpec,
+  toEditTemplateSummary,
+} from './edit-plugins/index.js'
+import {
   registerDouyinIndexRoutes,
   runDouyinIndex,
   loadDouyinIndex,
   checkDouyinIndexAuth,
 } from './douyin-index.js'
+import {
+  registerDouyinHotRoutes,
+  startHotResearchTask,
+  loadHotResearchTasks,
+  getHotResearchTask,
+} from './douyin-hot.js'
+import { registerQuickBuildRoutes } from './quick-build.js'
+import { initToolbox, invokeTool, registerToolboxRoutes } from './toolbox/index.js'
+import {
+  registerPublicAssetsRoutes,
+  listPublicAssetsByCategory,
+  listLocalRestyleAssets,
+  resolvePublicAssetFile,
+  importLocalFileToPublicAssets,
+  extractAudioFromVideoToPublicAssets,
+  updatePublicAssetMeta,
+  isValidCategory,
+} from './public-assets.js'
 
 async function runDyDownloadPreferringCdp(args: {
   spaceId: string
@@ -306,6 +331,43 @@ const PLUGIN_VERSION = '0.9.11'
 
 let activeSpaceId = DEFAULT_SPACE_ID
 let spaceStore: SpaceStore = loadSpaceStore()
+
+const PUBLISH_PLATFORM_KEY: Record<string, string> = {
+  dy: 'douyin',
+  xhs: 'xiaohongshu',
+  ks: 'kuaishou',
+  bili: 'bilibili',
+  wb: 'weibo',
+}
+
+/** 关键词搜索用「平台账号」里已授权的登录文件。当前公司优先，没有再看其他公司。 */
+async function publishCookieForSearch(spaceId: string, platform: string): Promise<string | undefined> {
+  const publishKey = PUBLISH_PLATFORM_KEY[platform]
+  const studio = getPublishStudio()
+  if (!publishKey || !studio?.resolveAccountStorage) return undefined
+  const spaces = [
+    ...spaceStore.spaces.filter(sp => sp.id === spaceId),
+    ...spaceStore.spaces.filter(sp => sp.id !== spaceId),
+  ]
+  for (const sp of spaces) {
+    try {
+      const listed = await publicationAction(sp.id, 'ui', { action: 'studio.accounts.list' })
+      const rows = Array.isArray((listed as { items?: unknown[] })?.items) ? (listed as { items: any[] }).items : []
+      const row = rows.find(item =>
+        item && item.enabled !== false &&
+        String(item.platform || '') === publishKey &&
+        (String(item.status || '') === 'authorized' || String(item.status || '') === 'ready') &&
+        item.hasCredentialFile,
+      )
+      if (!row) continue
+      const resolved = studio.resolveAccountStorage(sp.id, String(row.id))
+      if (resolved?.path) return String(resolved.path)
+    } catch {
+      /* 下一家公司 */
+    }
+  }
+  return undefined
+}
 /** Next timeline insert point (seconds) per Xiaocongcut draft_id. Avoid stacking every clip at 0. */
 const timelineCursorByDraft = new Map<string, number>()
 
@@ -327,7 +389,7 @@ const DIGITAL_HUMAN_MODELS = [
  */
 const registeredTools: Array<{ name: string; desc: string }> = []
 
-function trackTool(ctx: any, tool: any): any {
+function trackTool(ctx: any, tool: any, audience: 'legacy' | 'slim' | 'all' = 'legacy'): any {
   try {
     const name = String((tool as { name?: unknown })?.name || '')
     if (name && !registeredTools.some(t => t.name === name)) {
@@ -338,7 +400,14 @@ function trackTool(ctx: any, tool: any): any {
     // 记录失败不能影响工具注册本身
     void 0
   }
-  return ctx.tools.register(tool)
+  if (audience === 'legacy') rememberLegacyTool(tool)
+  const when = (activation: { agent?: unknown }) => {
+    if (audience === 'all') return true
+    return audience === 'legacy'
+      ? isLegacyToolSession(activation?.agent)
+      : !isLegacyToolSession(activation?.agent)
+  }
+  return ctx.tools.register(tool, { when })
 }
 
 /** Resolve Xiaocongseek static assets shipped beside the plugin (or fork ../assets). */
@@ -1089,28 +1158,10 @@ function digitalHumanCiteContextText(assemble: { agent?: unknown }): string {
   ].join('\n')
 }
 
-function isFirstUserTurn(agent: unknown): boolean {
-  const typed = agent as { session?: { snapshotEvents?: () => unknown[] } } | undefined
-  const events = typed?.session?.snapshotEvents?.()
-  if (!Array.isArray(events)) return true
-  let count = 0
-  for (const raw of events) {
-    const event = eventRecord(raw)
-    if (event.type !== 'user/message') continue
-    const source = event.data?.source
-    const kind = source && typeof source === 'object' && !Array.isArray(source)
-      ? String((source as { kind?: unknown }).kind || '')
-      : ''
-    if (kind && kind !== 'user') continue
-    count += 1
-    if (count > 1) return false
-  }
-  return true
-}
-
 function spaceForAgent(agent: unknown) {
   const sessionId = sessionIdOf(agent as { session?: { id?: unknown } })
   if (!sessionId) return currentSpace(spaceStore)
+  const before = spaceStore
   const bound = spaceStore.sessionSpaces?.[sessionId]
   if (!bound || !spaceStore.spaces.some(item => item.id === bound)) {
     spaceStore = ensureSessionSpace(spaceStore, sessionId)
@@ -1120,19 +1171,14 @@ function spaceForAgent(agent: unknown) {
     spaceStore = selectSpace(spaceStore, space.id, sessionId)
   }
   if (activeSpaceId !== space.id) activeSpaceId = space.id
-  saveSpaceStore(spaceStore)
+  if (spaceStore !== before) saveSpaceStore(spaceStore)
   return space
 }
 
 function clientBriefContextText(assemble: { agent?: unknown } = {}): string {
   const space = spaceForAgent(assemble.agent)
-  // 平台不写进档案，直接看这家公司已授权的账号；取不到就沿用上次结果。
-  void refreshPlatforms(space.id)
-  const recipeOpts = { lastViralRecipe: space.lastViralRecipe, platforms: platformsFor(space.id) }
-  if (!briefHasContent(space.brief)) {
-    return formatEmptyBriefForPrompt(space.name, space.id, { firstTurn: isFirstUserTurn(assemble.agent), ...recipeOpts })
-  }
-  return formatBriefForPrompt(space.name, space.id, space.brief, recipeOpts)
+  if (!briefHasContent(space.brief)) return formatEmptyBriefForPrompt(space.name, space.id)
+  return formatBriefForPrompt(space.name, space.id, space.brief)
 }
 
 function publicClientBrief(agent?: unknown) {
@@ -2203,6 +2249,7 @@ export async function apply(ctx: Context) {
   }
   // 宿主只扫 $DSH_HOME/skills，不会来插件目录里找；启动时铺一次，用户装上插件即有手法可用。
   installBundledSkillsOnBoot()
+  setBriefResearchRunner((seed, agent) => researchCompanyBrief(ctx, spaceForAgent(agent), seed, modelFromAgent(agent)))
   const publicationSessionSalt=randomBytes(32)
   // The publish service comes from the separate publish-studio plugin, but it is NOT a
   // hard dependency of this plugin. Declaring it through Cordis inject kept this plugin
@@ -2660,28 +2707,85 @@ export async function apply(ctx: Context) {
     })
   }
 
-  const createImageJob = async (raw: Record<string, unknown>, agent?: unknown): Promise<any> => {
+  const collectRawReferenceImages = (raw: Record<string, unknown>): string[] => {
+    const keys = [
+      'image',
+      'images',
+      'image_url',
+      'image_urls',
+      'reference_image',
+      'reference_images',
+      'ref_image',
+      'ref_images',
+      'init_image',
+      'source_image',
+    ]
+    const out: string[] = []
+    const pushOne = (v: unknown) => {
+      if (typeof v === 'string') {
+        const s = v.trim()
+        if (s && !out.includes(s)) out.push(s)
+      } else if (Array.isArray(v)) {
+        for (const item of v) pushOne(item)
+      }
+    }
+    for (const key of keys) {
+      if (raw[key] !== undefined && raw[key] !== null) pushOne(raw[key])
+    }
+    return out.slice(0, 8)
+  }
+
+  const createImageJob = async (raw: Record<string, unknown>, agent?: unknown, selfBase = ''): Promise<any> => {
     const spaceId = spaceForAgent(agent).id
     return withImageLayout(imageLayoutForSpace(spaceId), async () => {
       const prompt = String(raw.prompt || raw.text || '').trim()
-      const model = canonicalImageModelId(String(raw.model || raw.model_code || '').trim())
       const ratio = String(raw.ratio || '1:1').trim() || '1:1'
       if (!prompt) throw new Error('prompt 不能为空')
-      if (!model) throw new Error('请选择一个生图模型')
-      if (model.startsWith('xdh-')) throw new Error('图片生成请使用小葱 API 的生图模型，不要走数字人渠道')
       const listed = await listImageModels()
       if (!listed.models.length) throw new Error(listed.note || '小葱 API 还没有可用的生图模型')
+      const requestedModel = canonicalImageModelId(String(raw.model || raw.model_code || '').trim())
+      const model = requestedModel || listed.models.find(m => /gpt-image/i.test(m)) || listed.models[0] || ''
+      if (!model) throw new Error('请选择一个生图模型')
+      if (model.startsWith('xdh-')) throw new Error('图片生成请使用小葱 API 的生图模型，不要走数字人渠道')
       if (!listed.models.includes(model)) throw new Error(`当前令牌下没有生图模型 ${model}`)
+
+      const rawRefs = collectRawReferenceImages(raw)
+      const refUrls: string[] = []
+      for (let i = 0; i < rawRefs.length; i += 1) {
+        const ref = rawRefs[i]
+        const isPublicHttp = /^https?:\/\//i.test(ref) && !/^https?:\/\/(127\.0\.0\.1|localhost)(:|\/|$)/i.test(ref)
+        if (isPublicHttp) {
+          refUrls.push(ref)
+        } else {
+          const resolved = ref.startsWith('~') ? expandPath(ref) : ref
+          const uploaded = await uploadImageForFusion(resolved, `img2img-ref-${i + 1}.jpg`, selfBase)
+          refUrls.push(uploaded)
+        }
+      }
+
+      const explicitSize = String(raw.size || '').trim()
+      const count = Math.max(1, Math.min(4, Number(raw.n || 1) || 1))
       const job = upsertImageJob(seedImageJob({ prompt, model, ratio }))
       try {
-        const payload = await imageGatewayRequest('POST', '/v1/images/generations', {
+        const body: Record<string, unknown> = {
           model,
           prompt,
-          n: 1,
-          size: ratioToImageSize(ratio, model),
+          n: count,
+          size: explicitSize || ratioToImageSize(ratio, model),
           response_format: 'url',
-        }, /gpt-image/i.test(model) ? 300000 : 180000)
-        const published = publicImageJob(await finishImageJob(job, payload))
+        }
+        if (refUrls.length === 1) body.image = refUrls[0]
+        else if (refUrls.length > 1) body.image = refUrls
+        const payload = await imageGatewayRequest(
+          'POST',
+          '/v1/images/generations',
+          body,
+          (refUrls.length > 0 || /gpt-image/i.test(model)) ? 300000 : 180000,
+        )
+        const published = {
+          ...publicImageJob(await finishImageJob(job, payload)),
+          ...(refUrls.length ? { reference_images: refUrls } : {}),
+        }
         recordStudioTask(spaceId, 'ximg', { prompt, model, title: raw.title }, published, {
           prompt,
           modelCode: model,
@@ -2691,13 +2795,16 @@ export async function apply(ctx: Context) {
         })
         return published
       } catch (error: any) {
-        const published = publicImageJob(upsertImageJob({
-          ...job,
-          status: 'FAILURE',
-          progress: '100%',
-          fail_reason: String(error?.message || '生图失败'),
-          finished_at: Date.now(),
-        }))
+        const published = {
+          ...publicImageJob(upsertImageJob({
+            ...job,
+            status: 'FAILURE',
+            progress: '100%',
+            fail_reason: String(error?.message || '生图失败'),
+            finished_at: Date.now(),
+          })),
+          ...(refUrls.length ? { reference_images: refUrls } : {}),
+        }
         recordStudioTask(spaceId, 'ximg', { prompt, model, title: raw.title }, published, {
           prompt,
           modelCode: model,
@@ -2710,7 +2817,7 @@ export async function apply(ctx: Context) {
   }
 
   const waitForAudioUrl = async (taskId: string, signal?: AbortSignal): Promise<string> => {
-    for (let attempt = 0; attempt < 25; attempt++) {
+    for (let attempt = 0; attempt < 90; attempt++) {
       if (signal?.aborted) throw new Error('已取消')
       const task = await digitalHumanRequest('GET', `/v1/tasks/${encodeURIComponent(taskId)}`, undefined, 30000)
       patchHistoryFromTask(task, taskId)
@@ -2723,7 +2830,7 @@ export async function apply(ctx: Context) {
       if (status === 'SUCCESS' || status === 'SUCCEEDED' || status === 'SUCCEED') {
         throw new Error('语音合成已完成，但未返回音频地址')
       }
-      await sleep(800, signal)
+      await sleep(1500, signal)
     }
     throw new Error('配音超时')
   }
@@ -3433,6 +3540,32 @@ export async function apply(ctx: Context) {
     }
     return xiaocongcutFetch(base, path, body, method)
   }
+
+  // 初始化统一原子工具层（Toolbox）：注入运行时环境巡检、本地引擎客户端、云端网关与媒体工具查找
+  initToolbox({
+    pluginRootDir: PLUGIN_ROOT_DIR,
+    engineRootDir: config.xiaocongcutRoot || DEFAULT_XIAOCONGCUT_ROOT,
+    vcFetch,
+    digitalHumanRequest,
+    checkGateway: () => {
+      const hasBase = Boolean(String(config.newApiBaseUrl || '').trim())
+      return hasBase
+        ? { ok: true, detail: `网关已配置（${config.newApiBaseUrl}）` }
+        : {
+            ok: false,
+            detail: '尚未配置 XiaocongAPI 网关地址',
+            suggestion: '请在小葱设置中填写 XiaocongAPI 网关地址与令牌。',
+          }
+    },
+    checkSetup: () => setupStatus({
+      engineRoot: resolveActiveEngineRoot(config),
+      gateway: { baseUrl: config.newApiBaseUrl, hasToken: Boolean(config.newApiToken) },
+    }),
+    findMediaTool: (name) => findMediaTool(PLUGIN_ROOT_DIR, name),
+    getActiveSpaceId: () => activeSpaceId,
+    getMediaCrawlerConfig: () => mediaCrawlerPluginConfig(config) as unknown as Record<string, unknown>,
+    getPublishCookieForSearch: (sid, plat) => publishCookieForSearch(sid, plat),
+  })
   const workEditDrafts = new Map<string, string>()
 
   const saveCompanyWorkspace = (spaceId: string, next: StudioConfig) => {
@@ -3844,16 +3977,23 @@ export async function apply(ctx: Context) {
     return { needChoice: true }
   }
 
+  const publicAudioUploadCache = new Map<string, string>()
+
   const uploadPublicAudio = async (abs: string): Promise<string> => {
     if (!existsSync(abs)) throw new Error(`找不到录音：${abs}`)
+    const st = statSync(abs)
+    const cacheKey = `${abs}:${st.mtimeMs}:${st.size}`
+    const cached = publicAudioUploadCache.get(cacheKey)
+    if (cached) return cached
     const body = readFileSync(abs)
-    if (body.length < 8_000) throw new Error('录音太短，说满十来秒再传')
+    if (body.length < 2_000) throw new Error('参考音频文件太短，请提供至少 2 秒以上清晰音频')
     if (body.length > 30 * 1024 * 1024) throw new Error('录音不要超过 30MB')
-    if (!config.newApiToken) throw new Error('尚未设置 XiaocongAPI 令牌')
+    const rawToken = await adoptShellNewApiToken()
+    if (!rawToken) throw new Error('尚未设置 XiaocongAPI 令牌')
     const response = await fetch(`${validateBase(config.newApiBaseUrl)}/v1/xiaocong/uploads`, {
       method: 'POST',
       headers: {
-        authorization: `Bearer ${normalizeToken(config.newApiToken)}`,
+        authorization: `Bearer ${normalizeToken(rawToken)}`,
         accept: 'application/json',
         'content-type': audioContentType(abs),
         'x-file-name': encodeURIComponent(basename(abs)),
@@ -3864,6 +4004,68 @@ export async function apply(ctx: Context) {
     const value = await response.json().catch(() => null) as any
     const url = String(value?.data?.url || value?.url || '').trim()
     if (!response.ok || !/^https?:\/\//i.test(url)) throw new Error(String(value?.error || value?.message || '录音上传失败'))
+    publicAudioUploadCache.set(cacheKey, url)
+    return url
+  }
+
+  const uploadPublicImage = async (abs: string): Promise<string> => {
+    if (!existsSync(abs)) throw new Error(`找不到形象图片：${abs}`)
+    const st = statSync(abs)
+    const cacheKey = `img:${abs}:${st.mtimeMs}:${st.size}`
+    const cached = publicAudioUploadCache.get(cacheKey)
+    if (cached) return cached
+    const body = readFileSync(abs)
+    if (body.length > 30 * 1024 * 1024) throw new Error('形象图片不要超过 30MB')
+    const rawToken = await adoptShellNewApiToken()
+    if (!rawToken) throw new Error('尚未设置 XiaocongAPI 令牌')
+    const ext = extname(abs).toLowerCase().replace(/^\./, '')
+    const contentType = ext === 'png' ? 'image/png' : ext === 'webp' ? 'image/webp' : 'image/jpeg'
+    const response = await fetch(`${validateBase(config.newApiBaseUrl)}/v1/xiaocong/uploads`, {
+      method: 'POST',
+      headers: {
+        authorization: `Bearer ${normalizeToken(rawToken)}`,
+        accept: 'application/json',
+        'content-type': contentType,
+        'x-file-name': encodeURIComponent(basename(abs)),
+      },
+      body,
+      signal: AbortSignal.timeout(60_000),
+    })
+    const value = await response.json().catch(() => null) as any
+    const url = String(value?.data?.url || value?.url || '').trim()
+    if (!response.ok || !/^https?:\/\//i.test(url)) throw new Error(String(value?.error || value?.message || '形象图片上传失败'))
+    publicAudioUploadCache.set(cacheKey, url)
+    return url
+  }
+
+  const uploadPublicVideo = async (abs: string): Promise<string> => {
+    if (!existsSync(abs)) throw new Error(`找不到底片视频：${abs}`)
+    const st = statSync(abs)
+    const cacheKey = `vid:${abs}:${st.mtimeMs}:${st.size}`
+    const cached = publicAudioUploadCache.get(cacheKey)
+    if (cached) return cached
+    const body = readFileSync(abs)
+    if (body.length < 4_096) throw new Error('底片视频文件过小或已损坏')
+    if (body.length > 150 * 1024 * 1024) throw new Error('底片视频请控制在 150MB 以内')
+    const rawToken = await adoptShellNewApiToken()
+    if (!rawToken) throw new Error('尚未设置 XiaocongAPI 令牌')
+    const ext = extname(abs).toLowerCase().replace(/^\./, '')
+    const contentType = ext === 'mov' ? 'video/quicktime' : ext === 'webm' ? 'video/webm' : 'video/mp4'
+    const response = await fetch(`${validateBase(config.newApiBaseUrl)}/v1/xiaocong/uploads`, {
+      method: 'POST',
+      headers: {
+        authorization: `Bearer ${normalizeToken(rawToken)}`,
+        accept: 'application/json',
+        'content-type': contentType,
+        'x-file-name': encodeURIComponent(basename(abs)),
+      },
+      body,
+      signal: AbortSignal.timeout(180_000),
+    })
+    const value = await response.json().catch(() => null) as any
+    const url = String(value?.data?.url || value?.url || '').trim()
+    if (!response.ok || !/^https?:\/\//i.test(url)) throw new Error(String(value?.error || value?.message || '底片视频上传失败'))
+    publicAudioUploadCache.set(cacheKey, url)
     return url
   }
 
@@ -4094,11 +4296,14 @@ export async function apply(ctx: Context) {
         hint: `先问客户：「配音用哪个？${voiceChoiceMenu()}。」选好后 dh_set_voice，再配。`,
       })
     }
+    const matchedCloned = voice.modelType === 2 ? loadAssetLibrary().voices.find(item => voiceMatchesID(item, voice.voiceId)) : undefined
+    const voiceModelCode = String(matchedCloned?.modelCode || '').trim()
     const payload = await digitalHumanRequest('POST', '/v1/xiaocong/digital-human/tts', {
       text,
       voice_id: voice.voiceId,
       instruction: voice.instruction,
       model_type: voice.modelType,
+      ...(voiceModelCode ? { voice_model_code: voiceModelCode } : {}),
       language: 'zh',
     }, 120000)
     const audioUrl = String(payload?.data?.audio_url || payload?.audio_url || '').trim()
@@ -4968,7 +5173,9 @@ export async function apply(ctx: Context) {
           sendJson(res, 415, { success: false, error: 'application/json required' }); return
         }
         try {
-          sendJson(res, 200, await createImageJob(await readJson(req)))
+          const localPort = (req.socket && (req.socket as any).localPort) || 3080
+          const selfBase = `http://127.0.0.1:${localPort}`
+          sendJson(res, 200, await createImageJob(await readJson(req), undefined, selfBase))
         } catch (e: any) {
           sendJson(res, 400, { success: false, error: e?.message || '创建生图任务失败' })
         }
@@ -5471,50 +5678,370 @@ export async function apply(ctx: Context) {
           if (!text) throw new Error('缺少配音文案 text')
           const spaceQuery = String((body as any)?.space || '').trim()
           const spaceId = isSpaceId(spaceQuery) ? spaceQuery : activeSpaceId
+          const rawEngine = String((body as any)?.engine || 'auto').trim().toLowerCase()
+          const requestedEngine: 'auto' | 'niwa' | 'indextts' = rawEngine === 'indextts' || rawEngine === 'autodl'
+            ? 'indextts'
+            : rawEngine === 'niwa' || rawEngine === 'niwaai'
+              ? 'niwa'
+              : 'auto'
+          const publicVoiceId = String((body as any)?.public_voice_id || '').trim()
+          const emotionId = String((body as any)?.emotion_id || '').trim()
+          const explicitRefAudioUrl = String((body as any)?.ref_audio_url || '').trim()
+          const explicitRefAudioPath = String((body as any)?.ref_audio_path || '').trim()
           const directVoiceId = String((body as any)?.voice_id || '').trim()
           const wantedVoice = String((body as any)?.voice || '').trim()
           const customInstruction = String((body as any)?.instruction || '').trim()
           const language = String((body as any)?.language || 'zh').trim() || 'zh'
-          let voiceId = directVoiceId
-          let voiceName = wantedVoice || directVoiceId
-          let instruction = customInstruction
-          let modelType: 1 | 2 = Number((body as any)?.model_type) === 1 ? 1 : 2
-          let style = wantedVoice || directVoiceId
-          if (!voiceId) {
-            let resolved = resolveNarrationVoice(spaceId, wantedVoice)
-            if ('needChoice' in resolved) {
-              resolved = resolveNarrationVoice(spaceId, 'warm_boss')
-            }
-            if ('needClone' in resolved) {
-              throw new Error('还没有克隆音色，请先克隆声音或指定预设音色（如 warm_boss / 热心老板）')
-            }
-            if ('needChoice' in resolved) {
-              throw new Error(`未找到匹配音色，可选：${voiceChoiceMenu()}`)
-            }
-            voiceId = resolved.voiceId
-            voiceName = resolved.name
-            instruction = customInstruction || resolved.instruction
-            modelType = resolved.modelType
-            style = resolved.style
-          } else if (!instruction) {
-            instruction = '自然口播语气，清晰流畅，不要机械播音腔。'
+
+          const pubVoices = publicVoiceId ? listPublicAssetsByCategory('voices') : []
+          const matchedPublicVoice = publicVoiceId ? pubVoices.find(v => v.id === publicVoiceId) : undefined
+          const isLocalSampleVoice = Boolean(matchedPublicVoice && matchedPublicVoice.voice?.kind === 'sample')
+          const pubEmotions = emotionId && emotionId !== 'natural' ? listPublicAssetsByCategory('emotions') : []
+          const matchedEmotion = emotionId && emotionId !== 'natural' ? pubEmotions.find(e => e.id === emotionId) : undefined
+          const isAudioEmotionRef = Boolean(matchedEmotion && matchedEmotion.emotion?.kind === 'sample')
+
+          const useIndexTts = requestedEngine === 'indextts' || (
+            requestedEngine === 'auto' && (isLocalSampleVoice || isAudioEmotionRef || Boolean(explicitRefAudioUrl) || Boolean(explicitRefAudioPath))
+          )
+
+          const rawSpeed = Number((body as any)?.speed)
+          const speed = Number.isFinite(rawSpeed) ? Math.max(0.5, Math.min(2.0, Math.round(rawSpeed * 10) / 10)) : 1.0
+          const narrationDir = join(spaceAssetRoot(spaceId), 'narration')
+
+          const ttsLogPath = join(homedir(), '.dsh', 'logs', 'tts.log')
+          const appendTtsLog = (entry: Record<string, unknown>) => {
+            try {
+              mkdirSync(dirname(ttsLogPath), { recursive: true })
+              writeFileSync(ttsLogPath, `${JSON.stringify({ ts: new Date().toISOString(), ...entry })}\n`, { flag: 'a' })
+            } catch { /* ignore log error */ }
           }
-          const payload = await digitalHumanRequest('POST', '/v1/xiaocong/digital-human/tts', {
-            text,
-            voice_id: voiceId,
-            instruction,
-            model_type: modelType,
-            language,
-          }, 120_000)
-          const audioUrl = String(payload?.data?.audio_url || payload?.audio_url || '').trim()
-          if (!/^https?:\/\//i.test(audioUrl)) throw new Error('配音接口未返回音频地址')
-          const clip = await downloadNarrationAudio(audioUrl, join(spaceAssetRoot(spaceId), 'narration'))
+
+          const ttsReqStart = Date.now()
+          let audioUrl = ''
+          let clip: { path: string; duration: number }
+          let voiceId = directVoiceId
+          let voiceName = wantedVoice || matchedPublicVoice?.name || directVoiceId
+          let instruction = customInstruction
+          let style = wantedVoice || publicVoiceId || directVoiceId
+          const resolvedEngine: 'niwa' | 'indextts' = useIndexTts ? 'indextts' : 'niwa'
+
+          if (useIndexTts) {
+            // AutoDL IndexTTS2 引擎：直接把本地参考音色 / 克隆样本 / 情感参考音频上传到云端 OSS 后提交 ComfyUI 任务
+            let refAudioUrl = ''
+            if (/^https?:\/\//i.test(explicitRefAudioUrl)) {
+              refAudioUrl = explicitRefAudioUrl
+            } else if (explicitRefAudioPath && existsSync(expandPath(explicitRefAudioPath))) {
+              refAudioUrl = await uploadPublicAudio(expandPath(explicitRefAudioPath))
+            } else if (publicVoiceId) {
+              const localVoiceFile = resolvePublicAssetFile('voices', publicVoiceId)
+              if (localVoiceFile && existsSync(localVoiceFile)) {
+                refAudioUrl = await uploadPublicAudio(localVoiceFile)
+              }
+            }
+            if (!refAudioUrl) {
+              const clonedVoice = (directVoiceId ? loadAssetLibrary().voices.find(item => voiceMatchesID(item, directVoiceId)) : undefined)
+                || (wantedVoice ? loadAssetLibrary().voices.find(item => item.name === wantedVoice) : undefined)
+              if (clonedVoice) {
+                if (/^https?:\/\//i.test(clonedVoice.sampleUrl || '')) {
+                  refAudioUrl = clonedVoice.sampleUrl
+                } else if (clonedVoice.localSample) {
+                  const localClonedFile = join(assetRoot(), clonedVoice.localSample)
+                  if (existsSync(localClonedFile)) refAudioUrl = await uploadPublicAudio(localClonedFile)
+                }
+              }
+            }
+            if (!refAudioUrl) {
+              // 云端预设音色（如热心老板/避坑提醒/公共预设音色）自动生成并缓存一段标准干声作为 AutoDL IndexTTS2 参考音频
+              let presetVid = directVoiceId || String(matchedPublicVoice?.voice?.voiceId || '').trim()
+              let presetModelType: 1 | 2 = Number((body as any)?.model_type) === 1
+                ? 1
+                : Number((body as any)?.model_type) === 2
+                  ? 2
+                  : (/^\d+$/.test(presetVid) || MIXCUT_VOICES.some(v => v.voiceId === presetVid) ? 1 : 2)
+              if (!presetVid && wantedVoice) {
+                const resolved = resolveNarrationVoice(spaceId, wantedVoice)
+                if (!('needChoice' in resolved) && !('needClone' in resolved)) {
+                  presetVid = resolved.voiceId
+                  presetModelType = resolved.modelType
+                }
+              }
+              if (presetVid) {
+                const refCacheDir = join(homedir(), '.dsh', 'public-assets', 'voice-previews')
+                const safeKey = presetVid.replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 80)
+                const cachedRefPath = join(refCacheDir, `indextts_ref_${safeKey}.mp3`)
+                if (existsSync(cachedRefPath) && statSync(cachedRefPath).size > 512) {
+                  refAudioUrl = await uploadPublicAudio(cachedRefPath)
+                } else {
+                  const refPayload = await digitalHumanRequest('POST', '/v1/xiaocong/digital-human/tts', {
+                    text: '你好，这是一段标准口播参考音频，语气温和自然，吐字清晰流畅，节奏平稳。',
+                    voice_id: presetVid,
+                    instruction: '自然平静的口播语气，清晰流畅，不要播音腔。',
+                    model_type: presetModelType,
+                    language,
+                  }, 60_000)
+                  const refClipUrl = String(refPayload?.data?.audio_url || refPayload?.audio_url || '').trim()
+                  if (/^https?:\/\//i.test(refClipUrl)) {
+                    try {
+                      const refResp = await fetch(refClipUrl)
+                      if (refResp.ok) {
+                        const refBuf = Buffer.from(await refResp.arrayBuffer())
+                        if (refBuf.length > 512) {
+                          mkdirSync(refCacheDir, { recursive: true })
+                          writeFileSync(cachedRefPath, refBuf)
+                          refAudioUrl = await uploadPublicAudio(cachedRefPath)
+                        }
+                      }
+                    } catch {
+                      refAudioUrl = refClipUrl
+                    }
+                    if (!refAudioUrl) refAudioUrl = refClipUrl
+                  }
+                }
+              }
+            }
+            if (!refAudioUrl) {
+              throw new Error('AutoDL (IndexTTS2) 需要参考音频样本：请先点左下角「+ 上传音色」上传干声，或选择公司克隆音色（如樊登）')
+            }
+
+            const indexPayload: Record<string, unknown> = {
+              text,
+              ref_audio: refAudioUrl,
+              wait: false,
+            }
+            let emoControlMethod = '与音色参考音频相同'
+            if (matchedEmotion?.emotion?.kind === 'sample') {
+              const emoFile = resolvePublicAssetFile('emotions', matchedEmotion.id)
+              if (emoFile && existsSync(emoFile)) {
+                const emoUrl = await uploadPublicAudio(emoFile)
+                emoControlMethod = '使用情感参考音频'
+                indexPayload.emo_control_method = emoControlMethod
+                indexPayload.emo_ref_audio = emoUrl
+              }
+            } else if (matchedEmotion?.emotion?.emoWeights) {
+              const w = matchedEmotion.emotion.emoWeights
+              const hasWeight = Object.values(w).some(v => typeof v === 'number' && v > 0)
+              if (hasWeight) {
+                emoControlMethod = '使用情感向量控制'
+                indexPayload.emo_control_method = emoControlMethod
+                indexPayload.emo_calm = w.calm
+                indexPayload.emo_happy = w.happy
+                indexPayload.emo_sad = w.sad
+                indexPayload.emo_angry = w.angry
+                indexPayload.emo_afraid = w.afraid
+                indexPayload.emo_disgusted = w.disgusted
+                indexPayload.emo_melancholic = w.melancholic
+                indexPayload.emo_surprised = w.surprised
+              }
+            }
+
+            appendTtsLog({ event: 'tts_start', engine: 'indextts', textLen: text.length, voiceName, publicVoiceId, emotionId, emoControlMethod })
+            const submitted = await digitalHumanRequest('POST', '/v1/xiaocong/digital-human/indextts', indexPayload, 60_000)
+            const taskId = String(submitted?.task_id || submitted?.data?.task_id || '').trim()
+            if (!taskId) throw new Error(String(submitted?.message || submitted?.error || 'AutoDL IndexTTS2 提交失败，未返回 task_id'))
+            let outputUrl = String(submitted?.output || '').trim()
+            let state = String(submitted?.status || '').toUpperCase()
+            const pollDeadline = Date.now() + 300_000
+            while (!outputUrl && state !== 'SUCCESS' && Date.now() < pollDeadline) {
+              if (state === 'FAILED' || state === 'ERROR' || state === 'CANCELED') {
+                throw new Error(`AutoDL IndexTTS2 配音失败（${state}）`)
+              }
+              await sleep(2500)
+              const polled = await digitalHumanRequest('GET', `/v1/xiaocong/digital-human/comfyui/result?task_id=${encodeURIComponent(taskId)}`, undefined, 30_000)
+              state = String(polled?.status || '').toUpperCase()
+              outputUrl = String(polled?.output || '').trim()
+              if (state === 'FAILED' || state === 'ERROR' || state === 'CANCELED') {
+                throw new Error(`AutoDL IndexTTS2 配音失败（${state}）`)
+              }
+            }
+            if (!/^https?:\/\//i.test(outputUrl)) {
+              appendTtsLog({ event: 'tts_err', engine: 'indextts', taskId, state, elapsedMs: Date.now() - ttsReqStart })
+              throw new Error(`AutoDL IndexTTS2 配音超时（当前状态：${state || '未知'}）`)
+            }
+            audioUrl = outputUrl
+            clip = await downloadNarrationAudio(audioUrl, narrationDir)
+            appendTtsLog({ event: 'tts_done', engine: 'indextts', taskId, textLen: text.length, voiceName, totalMs: Date.now() - ttsReqStart, duration: clip.duration })
+            if (!voiceId) voiceId = publicVoiceId || 'indextts'
+          } else {
+            const rawModelType = Number((body as any)?.model_type)
+            let modelType: 1 | 2 = rawModelType === 1
+              ? 1
+              : rawModelType === 2
+                ? 2
+                : (/^\d+$/.test(directVoiceId) || MIXCUT_VOICES.some(v => v.voiceId === directVoiceId) ? 1 : 2)
+            if (!voiceId) {
+              let resolved = resolveNarrationVoice(spaceId, wantedVoice)
+              if ('needChoice' in resolved) {
+                resolved = resolveNarrationVoice(spaceId, 'warm_boss')
+              }
+              if ('needClone' in resolved) {
+                throw new Error('还没有克隆音色，请先克隆声音或指定预设音色（如 warm_boss / 热心老板）')
+              }
+              if ('needChoice' in resolved) {
+                throw new Error(`未找到匹配音色，可选：${voiceChoiceMenu()}`)
+              }
+              voiceId = resolved.voiceId
+              voiceName = resolved.name
+              instruction = customInstruction || resolved.instruction
+              modelType = resolved.modelType
+              style = resolved.style
+            } else if (!instruction) {
+              instruction = '自然口播语气，清晰流畅，不要机械播音腔。'
+            }
+            const matchedVoiceAsset = modelType === 2 ? loadAssetLibrary().voices.find(item => voiceMatchesID(item, voiceId)) : undefined
+            const voiceModelCode = String((body as any)?.voice_model_code || (body as any)?.model_code || matchedVoiceAsset?.modelCode || '').trim()
+
+            const splitTtsChunks = (raw: string, maxLen = 110): string[] => {
+              const sentences = raw
+                .split(/(?<=[。！？!?\n；;])/)
+                .map(s => s.trim())
+                .filter(Boolean)
+              const pieces: string[] = []
+              for (const s of sentences) {
+                if (s.length <= maxLen) {
+                  pieces.push(s)
+                } else {
+                  const subParts = s.split(/(?<=[，,、])/).map(x => x.trim()).filter(Boolean)
+                  let subCur = ''
+                  for (const sp of subParts) {
+                    if (subCur && subCur.length + sp.length > maxLen) {
+                      pieces.push(subCur)
+                      subCur = sp
+                    } else {
+                      subCur = subCur ? `${subCur}${sp}` : sp
+                    }
+                  }
+                  if (subCur) {
+                    for (let i = 0; i < subCur.length; i += maxLen) {
+                      pieces.push(subCur.slice(i, i + maxLen))
+                    }
+                  }
+                }
+              }
+              const chunks: string[] = []
+              let cur = ''
+              for (const p of pieces) {
+                if (cur && cur.length + p.length > maxLen) {
+                  chunks.push(cur)
+                  cur = p
+                } else {
+                  cur = cur ? `${cur}${p}` : p
+                }
+              }
+              if (cur) chunks.push(cur)
+              return chunks.length ? chunks : [raw]
+            }
+
+            const isRetryableTtsError = (err: any): boolean => {
+              const msg = String(err?.message || '')
+              return /timeout|aborted|timed?\s*out|504|502|524|socket|fetch failed|超时/i.test(msg)
+            }
+
+            const callTtsWithRetry = async (chunkText: string, chunkIdx: number, timeoutMs = 75_000): Promise<string> => {
+              let lastErr: any
+              for (let attempt = 0; attempt < 2; attempt++) {
+                const t0 = Date.now()
+                try {
+                  const p = await digitalHumanRequest('POST', '/v1/xiaocong/digital-human/tts', {
+                    text: chunkText,
+                    voice_id: voiceId,
+                    instruction,
+                    model_type: modelType,
+                    ...(voiceModelCode ? { voice_model_code: voiceModelCode } : {}),
+                    language,
+                  }, timeoutMs)
+                  const u = String(p?.data?.audio_url || p?.audio_url || '').trim()
+                  if (!/^https?:\/\//i.test(u)) throw new Error('配音接口未返回音频地址')
+                  appendTtsLog({ event: 'chunk_ok', engine: 'niwa', chunkIdx, attempt, len: chunkText.length, voiceId, modelType, voiceModelCode, elapsedMs: Date.now() - t0 })
+                  return u
+                } catch (err: any) {
+                  lastErr = err
+                  appendTtsLog({ event: 'chunk_err', engine: 'niwa', chunkIdx, attempt, len: chunkText.length, voiceId, modelType, elapsedMs: Date.now() - t0, error: String(err?.message || err) })
+                  if (attempt === 0 && isRetryableTtsError(err)) {
+                    await sleep(1000)
+                    continue
+                  }
+                  throw err
+                }
+              }
+              throw lastErr
+            }
+
+            const ffmpegForSplit = resolveFfmpeg()
+            appendTtsLog({ event: 'tts_start', engine: 'niwa', textLen: text.length, voiceId, voiceName, modelType, chunks: 1, hasFfmpeg: Boolean(ffmpegForSplit) })
+            try {
+              // 优先整篇一次性合成，不主动拆段，直接拿到完整单文件与完整 audioUrl
+              audioUrl = await callTtsWithRetry(text, 0, 120_000)
+              clip = await downloadNarrationAudio(audioUrl, narrationDir)
+              appendTtsLog({ event: 'tts_done', engine: 'niwa', textLen: text.length, voiceId, modelType, chunks: 1, totalMs: Date.now() - ttsReqStart, duration: clip.duration })
+            } catch (singleErr: any) {
+              const fallbackChunks = text.length > 130 && ffmpegForSplit ? splitTtsChunks(text, 110) : []
+              if (fallbackChunks.length <= 1 || !ffmpegForSplit) throw singleErr
+              appendTtsLog({ event: 'tts_fallback_split', engine: 'niwa', textLen: text.length, chunks: fallbackChunks.length, reason: String(singleErr?.message || singleErr) })
+              const segUrls = new Array<string>(fallbackChunks.length)
+              const segPaths = new Array<string>(fallbackChunks.length)
+              let nextIdx = 0
+              const concurrency = Math.min(2, fallbackChunks.length)
+              const worker = async () => {
+                while (true) {
+                  const idx = nextIdx++
+                  if (idx >= fallbackChunks.length) break
+                  const u = await callTtsWithRetry(fallbackChunks[idx], idx, 75_000)
+                  segUrls[idx] = u
+                  const seg = await downloadNarrationAudio(u, narrationDir)
+                  segPaths[idx] = seg.path
+                }
+              }
+              await Promise.all(Array.from({ length: concurrency }, () => worker()))
+              // 兜底分段拼接后的完整音频仅存在于本地 mergedPath，绝不把第一段 segUrls[0] 当成整篇 audioUrl 返回
+              audioUrl = ''
+              const listFile = join(narrationDir, `concat_${Date.now()}.txt`)
+              const mergedPath = join(narrationDir, `narration_${Date.now()}_merged.mp3`)
+              writeFileSync(listFile, segPaths.map(p => `file '${p.replace(/'/g, "'\\''")}'`).join('\n'), 'utf8')
+              execFileSync(ffmpegForSplit, [
+                '-hide_banner', '-loglevel', 'error', '-y',
+                '-f', 'concat', '-safe', '0', '-i', listFile,
+                '-c:a', 'libmp3lame', '-b:a', '128k',
+                mergedPath,
+              ], { timeout: 60_000, stdio: ['ignore', 'ignore', 'pipe'] })
+              try { unlinkSync(listFile) } catch { /* ignore */ }
+              const mergedDur = probeAudioDuration(mergedPath) || Math.round(text.length / 4.5)
+              clip = { path: mergedPath, duration: mergedDur }
+              appendTtsLog({ event: 'tts_done', engine: 'niwa', textLen: text.length, voiceId, modelType, chunks: fallbackChunks.length, totalMs: Date.now() - ttsReqStart, duration: mergedDur })
+            }
+          }
+
+          let finalPath = clip.path
+          let finalDuration = clip.duration
+          if (Math.abs(speed - 1.0) > 0.01) {
+            const ffmpeg = resolveFfmpeg()
+            if (ffmpeg && existsSync(clip.path)) {
+              const spedName = `${basename(clip.path, extname(clip.path))}_spd${Math.round(speed * 10)}.mp3`
+              const spedPath = join(narrationDir, spedName)
+              try {
+                execFileSync(ffmpeg, [
+                  '-hide_banner', '-loglevel', 'error', '-y',
+                  '-i', clip.path,
+                  '-filter:a', `atempo=${speed.toFixed(2)}`,
+                  '-c:a', 'libmp3lame', '-b:a', '128k',
+                  spedPath,
+                ], { timeout: 60_000, stdio: ['ignore', 'ignore', 'pipe'] })
+                if (existsSync(spedPath) && statSync(spedPath).size > 256) {
+                  finalPath = spedPath
+                  finalDuration = probeAudioDuration(spedPath) || Math.round((clip.duration / speed) * 10) / 10
+                }
+              } catch { /* fallback to original speed clip */ }
+            }
+          }
+          const localUrl = `/digital-human-studio/tts/file?space=${encodeURIComponent(spaceId)}&file=${encodeURIComponent(basename(finalPath))}`
           sendJson(res, 200, {
             success: true,
+            engine: resolvedEngine,
             spaceId,
-            path: clip.path,
-            duration: clip.duration,
+            path: finalPath,
+            duration: finalDuration,
             audio_url: audioUrl,
+            local_url: localUrl,
+            speed,
             voice: voiceName,
             voiceId,
             style,
@@ -5522,6 +6049,388 @@ export async function apply(ctx: Context) {
           })
         } catch (e: any) {
           sendJson(res, 400, { success: false, error: e?.message || '配音合成失败' })
+        }
+      }),
+      register('/digital-human-studio/tts/file', async (req, res) => {
+        const method = String(req.method || 'GET').toUpperCase()
+        if (method !== 'GET' && method !== 'HEAD') {
+          sendJson(res, 405, { success: false, error: 'method not allowed' }); return
+        }
+        try {
+          const url = new URL(String(req.url || '/'), `http://${req.headers.host || '127.0.0.1'}`)
+          const space = String(url.searchParams.get('space') || activeSpaceId).trim() || DEFAULT_SPACE_ID
+          const file = String(url.searchParams.get('file') || '').trim()
+          if (!isSpaceId(space)) throw new Error('非法空间')
+          if (!file || basename(file) !== file || file.includes('..')) throw new Error('非法文件名')
+          const dir = join(spaceAssetRoot(space), 'narration')
+          const abs = resolve(dir, file)
+          if (!isPathInside(dir, abs, false) || !existsSync(abs)) {
+            sendJson(res, 404, { success: false, error: '配音文件不存在' }); return
+          }
+          const mime = audioContentType(abs)
+          const buf = readFileSync(abs)
+          if (method === 'HEAD') {
+            res.writeHead(200, { 'content-type': mime, 'content-length': buf.length, 'cache-control': 'private, max-age=3600' })
+            res.end(); return
+          }
+          sendBinary(res, 200, buf, mime, 'private, max-age=3600')
+        } catch (e: any) {
+          sendJson(res, 400, { success: false, error: e?.message || '读取配音文件失败' })
+        }
+      }),
+      register('/digital-human-studio/cover/generate-title', async (req, res) => {
+        if (String(req.method || 'GET').toUpperCase() !== 'POST') {
+          sendJson(res, 405, { success: false, error: 'method not allowed' }); return
+        }
+        if (!sameOrigin(req)) { sendJson(res, 403, { success: false, error: 'origin not allowed' }); return }
+        try {
+          const body = await readJson(req)
+          const rawTopic = String((body as any)?.topic || '').trim()
+          const rawScript = String((body as any)?.script || '').trim()
+          const companyName = String((body as any)?.companyName || '').trim()
+          const explicitModel = String((body as any)?.model || '').trim() || undefined
+          const requestedPlatforms = Array.isArray((body as any)?.platforms)
+            ? ((body as any).platforms as unknown[]).map(String).filter(k => k === 'douyin' || k === 'xiaohongshu' || k === 'shipinhao')
+            : ['douyin', 'xiaohongshu', 'shipinhao']
+          const platformList = requestedPlatforms.length ? requestedPlatforms : ['douyin', 'xiaohongshu', 'shipinhao']
+
+          // 优先调用设置中「标题与多平台发布文案（coverTitle）」配置的 AI 模型生成 抖音 / 小红书 / 视频号 三端标题、正文、话题与封面大字
+          let aiWarning = ''
+          try {
+            const prompts = copyPrompts({
+              title: rawTopic || rawScript.slice(0, 24) || `${companyName || '老板'}实操干货`,
+              kind: '短视频口播成片',
+              company: companyName || undefined,
+              note: rawScript ? `口播原稿：\n${rawScript.slice(0, 1800)}` : '',
+              platforms: platformList,
+            })
+            const aiRes = await callModel(ctx, {
+              ...prompts,
+              maxTokens: 3200,
+              model: explicitModel,
+              taskKey: 'coverTitle',
+            })
+            const parsed = normalizeCopy(extractJson(aiRes.text), aiRes.model)
+            if (parsed) {
+              const dy = parsed.platforms?.douyin || { title: parsed.title, body: parsed.body, tags: [] }
+              const xhs = parsed.platforms?.xiaohongshu || { title: parsed.title, body: parsed.body, tags: dy.tags }
+              const sph = parsed.platforms?.shipinhao || { title: parsed.title, body: parsed.body, tags: dy.tags }
+              const hashtags = (dy.tags || []).map(t => (t.startsWith('#') ? t : `#${t}`))
+              const combinedText = hashtags.length ? `${dy.title}\n${hashtags.join(' ')}` : dy.title
+              sendJson(res, 200, {
+                success: true,
+                modelUsed: aiRes.model,
+                title: dy.title,
+                coverText: parsed.coverText || dy.title.slice(0, 12),
+                coverPrompt: parsed.coverPrompt || '',
+                subtitle: parsed.coverText || '',
+                body: dy.body,
+                hashtags,
+                combinedText,
+                platforms: {
+                  douyin: dy,
+                  xiaohongshu: xhs,
+                  shipinhao: sph,
+                },
+              })
+              return
+            }
+            aiWarning = '模型返回格式不完整，已降级为本地提炼'
+          } catch (aiErr: any) {
+            aiWarning = String(aiErr?.message || 'AI 模型调用失败，已降级为本地提炼')
+          }
+
+          // 兜底：无可用模型或调用异常时本地提炼
+          const firstSentence = rawScript
+            .split(/[。！？!?\n]/)
+            .map(s => s.trim())
+            .filter(s => s.length >= 6)[0] || ''
+          const baseTitle = (rawTopic || firstSentence || `${companyName || '老板'}必看实操干货`)
+            .replace(/^["“「『【]+|["”」』】]+$/g, '')
+            .trim()
+          const title = baseTitle.length > 22 ? `${baseTitle.slice(0, 21)}…` : baseTitle
+          const secondSentence = rawScript
+            .split(/[。！？!?\n]/)
+            .map(s => s.trim())
+            .filter(s => s.length >= 6 && s !== firstSentence)[0] || ''
+          const subtitle = (secondSentence || '看完少走弯路，直接照抄落地').slice(0, 20)
+          const tagPool: string[] = []
+          const fullText = `${rawTopic} ${rawScript} ${companyName}`
+          const keywordRules: Array<[RegExp, string]> = [
+            [/小程序|软件|开发|代码|系统/, '小程序开发'],
+            [/AI|人工智能|智能体|大模型/, 'AI实战'],
+            [/实体店|门店|老板|商家|线下|烘焙|餐饮/, '实体店获客'],
+            [/短视频|抖音|视频号|小红书|流量/, '短视频运营'],
+            [/私域|复购|留存|微信|会员/, '私域变现'],
+            [/避坑|踩坑|骗|亏|算账/, '创业避坑'],
+            [/创业|赚钱|变现|成交/, '商业思维'],
+          ]
+          for (const [re, tag] of keywordRules) {
+            if (re.test(fullText) && !tagPool.includes(tag)) tagPool.push(tag)
+            if (tagPool.length >= 4) break
+          }
+          if (tagPool.length < 3) {
+            for (const fallbackTag of ['老板思维', '干货分享', '短视频获客']) {
+              if (!tagPool.includes(fallbackTag)) tagPool.push(fallbackTag)
+              if (tagPool.length >= 3) break
+            }
+          }
+          const hashtags = tagPool.map(t => `#${t}`)
+          const fallbackBody = rawScript ? rawScript.slice(0, 140) : `${title}，看完直接照抄落地。`
+          const combinedText = `${title}\n${hashtags.join(' ')}`
+          sendJson(res, 200, {
+            success: true,
+            fallback: true,
+            warning: aiWarning,
+            title,
+            coverText: title.slice(0, 12),
+            coverPrompt: `Editorial portrait cover for a Chinese short video about ${title}, clean background, bright natural lighting, top negative space for bold title text, no text in image`,
+            subtitle,
+            body: fallbackBody,
+            hashtags,
+            combinedText,
+            platforms: {
+              douyin: { title, body: fallbackBody, tags: tagPool },
+              xiaohongshu: { title, body: fallbackBody, tags: tagPool },
+              shipinhao: { title, body: fallbackBody, tags: tagPool },
+            },
+          })
+        } catch (e: any) {
+          sendJson(res, 400, { success: false, error: e?.message || '生成标题失败' })
+        }
+      }),
+      register('/digital-human-studio/cover/generate-image', async (req, res) => {
+        if (String(req.method || 'GET').toUpperCase() !== 'POST') {
+          sendJson(res, 405, { success: false, error: 'method not allowed' }); return
+        }
+        if (!sameOrigin(req)) { sendJson(res, 403, { success: false, error: 'origin not allowed' }); return }
+        try {
+          const body = await readJson(req)
+          const spaceQuery = String((body as any)?.space || activeSpaceId).trim() || DEFAULT_SPACE_ID
+          const spaceId = isSpaceId(spaceQuery) ? spaceQuery : activeSpaceId
+          const title = String((body as any)?.title || '').trim()
+          const styleName = String((body as any)?.styleName || '').trim()
+          const styleDesc = String((body as any)?.styleDesc || '').trim()
+          const rawPrompt = String((body as any)?.prompt || (body as any)?.coverPrompt || '').trim()
+          const ratio = String((body as any)?.ratio || (body as any)?.aspectRatio || '3:4').trim() || '3:4'
+          const styleRefImage = String((body as any)?.styleReferenceImage || (body as any)?.referenceImage || '').trim()
+          const avatarRefImage = String((body as any)?.avatarImage || '').trim()
+          const includeTitle = (body as any)?.includeTitle !== false && Boolean(title)
+          const refImages: string[] = []
+          if (styleRefImage) refImages.push(styleRefImage)
+          if (avatarRefImage && avatarRefImage !== styleRefImage) refImages.push(avatarRefImage)
+
+          const listed = await listImageModels()
+          if (!listed.models.length) {
+            sendJson(res, 409, { success: false, error: listed.note || '暂未检测到可用生图模型，请先在小葱 API 添加生图渠道并在设置中选择模型' }); return
+          }
+          const configuredModel = String((body as any)?.model || readQuickBuildModelRouting().coverImage || '').trim()
+          const chosenModel = (configuredModel && listed.models.includes(configuredModel))
+            ? configuredModel
+            : (listed.models.find(name => /gpt-image/i.test(name)) || listed.models[0])
+
+          let promptParts: string[] = []
+          if (styleRefImage && avatarRefImage) {
+            promptParts = [
+              'Reference Image 1 is the target short-video cover style and graphic layout template. Reference Image 2 is our presenter portrait.',
+              'Strictly replicate the visual style, composition, camera framing, color grading, studio lighting, background mood, and graphic layout of Reference Image 1.',
+              'Replace the person in Reference Image 1 with the exact person from Reference Image 2, preserving 100% of their facial features, hairstyle, identity, and natural expression, seamlessly matching the lighting and perspective of Reference Image 1.',
+              includeTitle
+                ? `Replace ALL original text, titles, badges, and captions in Reference Image 1 with our exact Simplified Chinese headline: "${title}". Render the Chinese text in the exact same bold, high-contrast typography style, color hierarchy, and visual placement as Reference Image 1. Remove every trace of the original text or watermarks from Reference Image 1; ensure every Chinese character is accurate, sharp, and cleanly legible.`
+                : 'Remove all original text, letters, and watermarks from Reference Image 1, keeping clean negative space for overlay typography.',
+              rawPrompt ? `Additional creative direction: ${rawPrompt}.` : '',
+            ].filter(Boolean)
+          } else if (styleRefImage) {
+            promptParts = [
+              'Reference Image 1 is the target short-video cover style and graphic layout template.',
+              'Strictly replicate the visual style, composition, color grading, lighting, background mood, and graphic layout of Reference Image 1.',
+              includeTitle
+                ? `Replace ALL original text and titles in Reference Image 1 with our exact Simplified Chinese headline: "${title}", using the same bold typography style and placement. Remove all leftover original text or watermarks; ensure every Chinese character is crisp and accurate.`
+                : 'Remove all original text and watermarks from Reference Image 1, leaving clean negative space for typography.',
+              rawPrompt ? `Additional creative direction: ${rawPrompt}.` : '',
+            ].filter(Boolean)
+          } else if (avatarRefImage) {
+            promptParts = [
+              'Reference Image 1 is our presenter portrait. Create a high-impact vertical 3:4 short-video cover featuring this exact person, preserving 100% of their facial features, hairstyle, and identity.',
+              styleName || styleDesc ? `Visual style mood: ${[styleName, styleDesc].filter(Boolean).join(' - ')}.` : '',
+              includeTitle
+                ? `Include clean, bold, high-contrast Simplified Chinese cover headline typography reading exactly: "${title}", with professional editorial composition and studio lighting. No garbled characters, no watermarks.`
+                : 'Clean editorial studio lighting with generous negative space for headline typography, strictly NO text, NO letters, NO watermarks.',
+              rawPrompt ? `Additional creative direction: ${rawPrompt}.` : '',
+            ].filter(Boolean)
+          } else {
+            promptParts = [
+              rawPrompt || `High-impact editorial short-video cover photography for topic: ${title || 'business insight'}.`,
+              styleName || styleDesc ? `Visual style mood: ${[styleName, styleDesc].filter(Boolean).join(' - ')}.` : '',
+              'Clean composition with generous negative space for overlay headline typography, studio lighting, crisp subject focus, strictly NO text, NO letters, NO watermarks inside the image.',
+            ].filter(Boolean)
+          }
+          const prompt = promptParts.join(' ')
+
+          const localPort = (req.socket && (req.socket as any).localPort) || 3080
+          const selfBase = `http://127.0.0.1:${localPort}`
+          const knownIds = new Set(loadStudioHistory(spaceId).map(row => row.id))
+          const job = await createImageJob({
+            prompt,
+            model: chosenModel,
+            ratio,
+            title: `${title || '短视频'} 封面`,
+            ...(refImages.length ? { reference_images: refImages } : {}),
+          }, undefined, selfBase)
+          if (job?.task_id) removeStudioHistory(spaceId, String(job.task_id))
+          for (const row of loadStudioHistory(spaceId)) {
+            if (!knownIds.has(row.id) && row.kind === 'ximg') removeStudioHistory(spaceId, row.id)
+          }
+          const url = String(job?.url || '')
+          if (!url) {
+            sendJson(res, 502, { success: false, error: job?.fail_reason || 'AI 生图未返回图片地址' }); return
+          }
+          sendJson(res, 200, {
+            success: true,
+            spaceId,
+            url,
+            model: chosenModel,
+            modelUsed: chosenModel,
+            ratio,
+            prompt,
+            usedStyleRef: Boolean(styleRefImage),
+            usedAvatarRef: Boolean(avatarRefImage),
+            usedReferenceCount: refImages.length,
+          })
+        } catch (e: any) {
+          sendJson(res, 400, { success: false, error: e?.message || 'AI 生成封面失败' })
+        }
+      }),
+      register('/digital-human-studio/cover/save-to-works', async (req, res) => {
+        if (String(req.method || 'GET').toUpperCase() !== 'POST') {
+          sendJson(res, 405, { success: false, error: 'method not allowed' }); return
+        }
+        if (!sameOrigin(req)) { sendJson(res, 403, { success: false, error: 'origin not allowed' }); return }
+        try {
+          const body = await readJson(req)
+          const spaceQuery = String((body as any)?.space || activeSpaceId).trim() || DEFAULT_SPACE_ID
+          const spaceId = isSpaceId(spaceQuery) ? spaceQuery : activeSpaceId
+          const requestedId = String((body as any)?.workId || '').trim()
+          const title = String((body as any)?.title || '').trim()
+          const coverUrl = String((body as any)?.coverUrl || '').trim()
+          const coverText = String((body as any)?.coverText || title.slice(0, 14)).trim()
+          const coverPrompt = String((body as any)?.coverPrompt || '').trim()
+          const rawBody = String((body as any)?.body || '').trim()
+          const modelUsed = String((body as any)?.model || '').trim()
+          const rawPlatforms = (body as any)?.platforms && typeof (body as any).platforms === 'object' ? (body as any).platforms : undefined
+
+          const history = loadStudioHistory(spaceId)
+          let target = requestedId ? history.find(row => row.id === requestedId) : undefined
+          if (!target) {
+            target = history.find(row => row.kind === 'xdh-export-video' || row.kind === 'xdh-avatar-video')
+          }
+          const nextCopy = {
+            ...(target?.copy || {}),
+            title: title || target?.copy?.title || target?.title || '未命名作品',
+            coverText: coverText || title.slice(0, 14),
+            coverPrompt: coverPrompt || (target?.copy as any)?.coverPrompt || '',
+            body: rawBody || rawPlatforms?.douyin?.body || target?.copy?.body || '',
+            shots: Array.isArray(target?.copy?.shots) ? target!.copy!.shots : [],
+            ...(rawPlatforms ? { platforms: rawPlatforms } : {}),
+            ...(coverUrl ? { coverUrl } : {}),
+            ...(modelUsed ? { model: modelUsed } : {}),
+            at: Date.now(),
+          }
+          if (target) {
+            patchStudioHistory(spaceId, target.id, {
+              ...(title ? { title } : {}),
+              ...(coverUrl ? { coverUrl } : {}),
+              copy: nextCopy,
+            } as any)
+            sendJson(res, 200, {
+              success: true,
+              spaceId,
+              workId: target.id,
+              updated: true,
+              coverUrl: coverUrl || target.coverUrl || '',
+              copy: nextCopy,
+            })
+            return
+          }
+          const newId = `copy-${Date.now()}`
+          upsertStudioHistory(spaceId, {
+            id: newId,
+            kind: 'xdh-export-video',
+            title: nextCopy.title,
+            at: Date.now(),
+            status: 'SUCCESS',
+            coverUrl: coverUrl || undefined,
+            source: 'studio',
+            copy: nextCopy,
+          } as any)
+          sendJson(res, 200, {
+            success: true,
+            spaceId,
+            workId: newId,
+            created: true,
+            coverUrl,
+            copy: nextCopy,
+          })
+        } catch (e: any) {
+          sendJson(res, 400, { success: false, error: e?.message || '写入作品库失败' })
+        }
+      }),
+      register('/digital-human-studio/cover/save', async (req, res) => {
+        if (String(req.method || 'GET').toUpperCase() !== 'POST') {
+          sendJson(res, 405, { success: false, error: 'method not allowed' }); return
+        }
+        if (!sameOrigin(req)) { sendJson(res, 403, { success: false, error: 'origin not allowed' }); return }
+        try {
+          const body = await readJson(req)
+          const spaceQuery = String((body as any)?.space || activeSpaceId).trim() || DEFAULT_SPACE_ID
+          const spaceId = isSpaceId(spaceQuery) ? spaceQuery : activeSpaceId
+          const dataUrl = String((body as any)?.dataUrl || '').trim()
+          const match = /^data:image\/(png|jpeg|jpg|webp);base64,([A-Za-z0-9+/=\s]+)$/i.exec(dataUrl)
+          if (!match) throw new Error('无效的封面图片数据')
+          const rawExt = match[1].toLowerCase() === 'jpeg' ? 'jpg' : match[1].toLowerCase()
+          const buf = Buffer.from(match[2].replace(/\s+/g, ''), 'base64')
+          if (buf.length < 256 || buf.length > 15 * 1024 * 1024) throw new Error('封面图片大小异常')
+          const dir = join(spaceAssetRoot(spaceId), 'covers')
+          mkdirSync(dir, { recursive: true })
+          const fileName = `cover_${Date.now()}.${rawExt}`
+          const outPath = join(dir, fileName)
+          writeFileSync(outPath, buf)
+          const url = `/digital-human-studio/cover/file?space=${encodeURIComponent(spaceId)}&file=${encodeURIComponent(fileName)}`
+          sendJson(res, 200, { success: true, spaceId, path: outPath, fileName, url })
+        } catch (e: any) {
+          sendJson(res, 400, { success: false, error: e?.message || '保存封面失败' })
+        }
+      }),
+      register('/digital-human-studio/cover/file', async (req, res) => {
+        const method = String(req.method || 'GET').toUpperCase()
+        if (method !== 'GET' && method !== 'HEAD') {
+          sendJson(res, 405, { success: false, error: 'method not allowed' }); return
+        }
+        try {
+          const url = new URL(String(req.url || '/'), `http://${req.headers.host || '127.0.0.1'}`)
+          const space = String(url.searchParams.get('space') || activeSpaceId).trim() || DEFAULT_SPACE_ID
+          const file = String(url.searchParams.get('file') || '').trim()
+          if (!isSpaceId(space)) throw new Error('非法空间')
+          if (!file || basename(file) !== file || file.includes('..')) throw new Error('非法文件名')
+          const dir = join(spaceAssetRoot(space), 'covers')
+          const abs = resolve(dir, file)
+          if (!isPathInside(dir, abs, false) || !existsSync(abs)) {
+            sendJson(res, 404, { success: false, error: '封面文件不存在' }); return
+          }
+          const lower = abs.toLowerCase()
+          const mime = lower.endsWith('.jpg') || lower.endsWith('.jpeg')
+            ? 'image/jpeg'
+            : lower.endsWith('.webp')
+              ? 'image/webp'
+              : 'image/png'
+          const buf = readFileSync(abs)
+          if (method === 'HEAD') {
+            res.writeHead(200, { 'content-type': mime, 'content-length': buf.length, 'cache-control': 'private, max-age=3600' })
+            res.end(); return
+          }
+          sendBinary(res, 200, buf, mime, 'private, max-age=3600')
+        } catch (e: any) {
+          sendJson(res, 400, { success: false, error: e?.message || '读取封面文件失败' })
         }
       }),
       register('/digital-human-studio/music', async (req, res) => {
@@ -5890,6 +6799,29 @@ export async function apply(ctx: Context) {
               sendJson(res, 200, { success: true, images, prompt, avatarId: avatar && avatar.id, avatarName: avatar && avatar.name })
             } catch (e: any) {
               sendJson(res, 502, { success: false, error: e?.message || '换装失败' })
+            }
+            return
+          }
+          if (action === 'brief-research') {
+            const targetId = id || activeSpaceId
+            const space = spaceStore.spaces.find((item) => item.id === targetId) || currentSpace(spaceStore)
+            const seed = {
+              person: String(body.person || body.identity || '').trim(),
+              business: String(body.business || '').trim(),
+              website: String(body.website || '').trim(),
+              brand: String(body.brand || '').trim(),
+            }
+            try {
+              const result = await researchCompanyBrief(ctx, space, seed)
+              if (!result.success) {
+                const error = result.error || '联网整理失败'
+                const status = error.includes('没有可用模型') ? 409 : error.startsWith('先要') || error.startsWith('再给') ? 400 : 502
+                sendJson(res, status, result)
+                return
+              }
+              sendJson(res, 200, result)
+            } catch (e: any) {
+              sendJson(res, 502, { success: false, error: e?.message || '联网整理失败' })
             }
             return
           }
@@ -6443,12 +7375,13 @@ export async function apply(ctx: Context) {
         } catch (error: any) { sendJson(res, 400, { success: false, error: error?.message || '自动发操作失败' }) }
       }),
 
-      // 公共造型素材库（由小葱 API 后台维护）：只读转发，和企业素材一起给前端
+      // 公共造型素材库（由小葱 API 后台维护 + 本地公共素材库自传）：合并返回给前端
       register('/digital-human-studio/style-library', async (req, res) => {
         if (String(req.method || 'GET').toUpperCase() !== 'GET') {
           sendJson(res, 405, { success: false, error: 'method not allowed' })
           return
         }
+        const local = listLocalRestyleAssets()
         try {
           if (!config.newApiToken) throw new Error('尚未设置 XiaocongAPI 令牌')
           const base = validateBase(config.newApiBaseUrl)
@@ -6460,13 +7393,20 @@ export async function apply(ctx: Context) {
           const payload = await response.json().catch(() => null) as any
           if (!response.ok || payload?.success === false) throw new Error(payload?.error || payload?.message || '公共造型素材库读取失败')
           const data = payload?.data || {}
+          const cloudScenes = Array.isArray(data.scenes) ? data.scenes : []
+          const cloudOutfits = Array.isArray(data.outfits) ? data.outfits : []
           sendJson(res, 200, {
             success: true,
-            scenes: Array.isArray(data.scenes) ? data.scenes : [],
-            outfits: Array.isArray(data.outfits) ? data.outfits : [],
+            scenes: [...cloudScenes, ...local.scenes],
+            outfits: [...cloudOutfits, ...local.outfits],
           })
         } catch (error: any) {
-          sendJson(res, 200, { success: false, scenes: [], outfits: [], error: error?.message || '公共造型素材库读取失败' })
+          sendJson(res, 200, {
+            success: local.scenes.length > 0 || local.outfits.length > 0,
+            scenes: local.scenes,
+            outfits: local.outfits,
+            error: error?.message || '公共造型素材库读取失败',
+          })
         }
       }),
 
@@ -6676,7 +7616,7 @@ export async function apply(ctx: Context) {
           let result: { text: string; model: string } | null = null
           let parsed = null
           for (let attempt = 0; attempt < 2 && !parsed; attempt += 1) {
-            result = await callModel(ctx, prompts)
+            result = await callModel(ctx, { ...prompts, taskKey: 'coverTitle' })
             parsed = normalizeCopy(extractJson(result.text), result.model)
             if (!parsed) console.warn('[digital-human-studio] copy json miss:', result.text.slice(0, 500))
           }
@@ -6689,7 +7629,10 @@ export async function apply(ctx: Context) {
             const listed = await listImageModels()
             if (!listed.models.length) coverError = listed.note || '小葱 API 还没有可用的生图模型'
             else {
-              const preferred = listed.models.find(name => /gpt-image/i.test(name)) || listed.models[0]
+              const configuredImg = String(readQuickBuildModelRouting().coverImage || '').trim()
+              const preferred = (configuredImg && listed.models.includes(configuredImg))
+                ? configuredImg
+                : (listed.models.find(name => /gpt-image/i.test(name)) || listed.models[0])
               const knownIds = new Set(loadStudioHistory(space).map(row => row.id))
               const job = await createImageJob({ prompt: coverPromptOf(parsed, item.title), model: preferred, ratio: '16:9', title: `${item.title} 封面` })
               coverUrl = String(job?.url || '')
@@ -6760,7 +7703,10 @@ export async function apply(ctx: Context) {
           if (!item?.copy) { sendJson(res, 409, { success: false, error: '这条件片还没有文案，先生成一次' }); return }
           const listed = await listImageModels()
           if (!listed.models.length) { sendJson(res, 409, { success: false, error: listed.note || '小葱 API 还没有可用的生图模型' }); return }
-          const preferred = listed.models.find(name => /gpt-image/i.test(name)) || listed.models[0]
+          const configuredImg = String(readQuickBuildModelRouting().coverImage || '').trim()
+          const preferred = (configuredImg && listed.models.includes(configuredImg))
+            ? configuredImg
+            : (listed.models.find(name => /gpt-image/i.test(name)) || listed.models[0])
           const edited = String(body.prompt || '').trim().slice(0, 800)
           const prompt = edited || coverPromptOf(item.copy as any, item.title)
           const knownIds = new Set(loadStudioHistory(space).map(row => row.id))
@@ -7516,13 +8462,55 @@ ${angleGuide}
         })
       }),
 
-      register('/digital-human-studio/setup/status', async (_req, res) => {
+      register('/digital-human-studio/setup/status', async (req, res) => {
         try {
           const engineRoot = resolveActiveEngineRoot(config)
-          const st = setupStatus({ engineRoot })
-          sendJson(res, 200, { success: true, ...st, footprint: setupFootprint({ engineRoot }) })
+          const rawToken = await adoptShellNewApiToken().catch(() => '')
+          const st = setupStatus({
+            engineRoot,
+            gateway: { baseUrl: config.newApiBaseUrl, hasToken: Boolean(rawToken) },
+          })
+          const wantLive = /[?&]live=(1|true)/i.test(String(req.url || ''))
+          const liveProbes = wantLive
+            ? await probeLiveEnvironment({
+                probeEngine: async () => {
+                  const r = await xiaocongcutFetch(config.xiaocongcutBaseUrl, '/list_projects', {}, 'POST')
+                  return {
+                    ok: r.ok,
+                    status: r.status,
+                    detail: r.ok
+                      ? `本地引擎在线（${config.xiaocongcutBaseUrl}）`
+                      : `本地引擎未启动（${config.xiaocongcutBaseUrl}），首次调用时会自动拉起`,
+                  }
+                },
+                probeGateway: async () => {
+                  if (!rawToken) return { ok: false, detail: '未配置云端网关令牌' }
+                  await digitalHumanRequest('GET', '/v1/models', undefined, 3000)
+                  return { ok: true, status: 200, detail: `云端网关连通正常（${config.newApiBaseUrl}）` }
+                },
+              })
+            : undefined
+          sendJson(res, 200, {
+            success: true,
+            ...st,
+            footprint: setupFootprint({ engineRoot }),
+            ...(liveProbes ? { liveProbes } : {}),
+          })
         } catch (e: any) {
           sendJson(res, 500, { success: false, error: e?.message || '检测失败' })
+        }
+      }),
+
+      register('/digital-human-studio/setup/install-guide', async (req, res) => {
+        try {
+          res.setHeader?.('cache-control', 'no-store')
+          const engineRoot = resolveActiveEngineRoot(config)
+          const host = String(req.headers.host || '').trim()
+          const baseUrl = host ? `http://${host}` : ''
+          const guide = buildEnvInstallGuide({ engineRoot, baseUrl })
+          sendJson(res, 200, { success: true, ...guide })
+        } catch (e: any) {
+          sendJson(res, 500, { success: false, error: e?.message || '生成环境安装指南失败' })
         }
       }),
 
@@ -8071,13 +9059,16 @@ ${angleGuide}
             return
           }
           if (action === 'keyword-search' || action === 'search') {
+            const platform = normalizeSearchPlatform(body.platform)
+            const cookieFile = await publishCookieForSearch(target, platform)
             const result = await runPlatformKeywordSearch({
               spaceId: target,
-              platform: (String(body.platform || 'dy').trim() || 'dy') as any,
+              platform,
               keywords: String(body.keywords || body.keyword || body.q || '').trim(),
               maxNotes: Math.min(10, Math.max(1, Number(body.maxNotes || body.limit || 10) || 10)),
               browserMode: normalizeBrowserMode(body.browserMode ?? config.mediaCrawlerBrowserMode),
               cdpPort: normalizeCdpPort(body.cdpPort ?? config.mediaCrawlerCdpPort, 9222),
+              cookieFile,
               pluginConfig: mediaCrawlerPluginConfig(config),
             })
             sendJson(res, result.success ? 200 : 400, result)
@@ -8942,6 +9933,221 @@ ${angleGuide}
           }
           return resolved.path
         },
+      }),
+      // ---------- 抖音热点中心（douhot.douyin.com AI 智能调研工作台） ----------
+      ...registerDouyinHotRoutes({
+        ctx,
+        register,
+        sendJson,
+        readJson,
+        sameOrigin,
+        isSpaceId,
+        getActiveSpaceId: () => activeSpaceId,
+        findSpace: (id) => spaceStore.spaces.find((item) => item.id === id) || currentSpace(spaceStore),
+        resolvePublishDouyinStorage: (accountRef) => {
+          const sep = accountRef.indexOf(':')
+          if (sep <= 0) throw new Error('所选检索账号格式无效')
+          const acctSpaceId = accountRef.slice(0, sep).trim()
+          const bindingId = accountRef.slice(sep + 1).trim()
+          const studio = getPublishStudio()
+          if (!studio?.resolveAccountStorage) throw new Error('发布账号服务未就绪：先到「平台账号」确认该平台已授权；没有账号再扫码登录')
+          const resolved = studio.resolveAccountStorage(acctSpaceId, bindingId)
+          if (String(resolved.binding?.platform || '') !== 'douyin') {
+            throw new Error('抖音热点中心只支持选择已授权的抖音账号')
+          }
+          return resolved.path
+        },
+      }),
+      // ---------- 快速构建（4 步向导 + 6 步审核/自动生视频流水线） ----------
+      ...registerQuickBuildRoutes({
+        ctx,
+        register,
+        sendJson,
+        readJson,
+        sameOrigin,
+        isSpaceId,
+        getActiveSpaceId: () => activeSpaceId,
+        listSpaces: () => spaceStore.spaces,
+        findSpace: (id) => spaceStore.spaces.find((item) => item.id === id) || currentSpace(spaceStore),
+        spaceAssetRoot,
+        digitalHumanRequest,
+        loadHotResearchTasks,
+        loadIndustryHotboard,
+        importExport,
+        patchStudioHistory,
+        briefHasContent,
+        formatBriefForPrompt,
+        recentKnowledgeText,
+        uploadPublicAudio,
+        uploadPublicImage,
+        uploadPublicVideo,
+        vcFetch,
+        getDraftFolder: () => String(config.lastProjectFolder || '').trim(),
+        listImageModels,
+        fuseAvatarPortrait: async (input: {
+          spaceId?: string
+          avatarImgUrl: string
+          bgPrompt?: string
+          bgImageUrl?: string
+          outfitPrompt?: string
+          outfitImageUrl?: string
+          selfBase?: string
+        }) => {
+          const selfBase = String(input.selfBase || '').trim() || 'http://127.0.0.1:3080'
+          const isPublicUrl = (u: string) => /^https?:\/\//i.test(u) && !/^https?:\/\/(127\.0\.0\.1|localhost)(:|\/|$)/i.test(u)
+          const ensurePublicUrl = async (raw: string, fileName: string): Promise<string> => {
+            const val = String(raw || '').trim()
+            if (!val) return ''
+            if (isPublicUrl(val)) return val
+            return await uploadImageForFusion(val, fileName, selfBase)
+          }
+          const [personUrl, outfitUrl, backdropUrl] = await Promise.all([
+            ensurePublicUrl(input.avatarImgUrl, 'qb-restyle-person.jpg'),
+            input.outfitImageUrl ? ensurePublicUrl(input.outfitImageUrl, 'qb-restyle-outfit.jpg') : Promise.resolve(''),
+            input.bgImageUrl ? ensurePublicUrl(input.bgImageUrl, 'qb-restyle-backdrop.jpg') : Promise.resolve(''),
+          ])
+          if (!personUrl) throw new Error('未获取到有效的人物公网参考图')
+
+          const urls = [personUrl, outfitUrl, backdropUrl].filter(Boolean)
+          const outfitAt = outfitUrl ? urls.indexOf(outfitUrl) + 1 : 0
+          const backdropAt = backdropUrl ? urls.indexOf(backdropUrl) + 1 : 0
+          const bgPrompt = String(input.bgPrompt || '').trim()
+          const outfitPrompt = String(input.outfitPrompt || '').trim()
+
+          const prompt = [
+            '第1张是人物照片，这是给同一个人改照片，不是重新画一个新人。',
+            '人物的五官、脸型、眼距、鼻子、嘴型、眉形、发型、发际线、年龄、性别、肤色、体型和姿态必须保持不变，不要换人、不要美颜、不要磨皮、不要变年轻。',
+            outfitAt
+              ? `第${outfitAt}张是一套衣服，把人物身上的衣服换成这一套，版型、颜色、材质、领口、长短跟图上保持一致。`
+              : (outfitPrompt ? `把人物身上的衣服换成${outfitPrompt}，剪裁贴合身形、材质褶皱自然真实。` : '人物身上的衣服保持原样不变。'),
+            backdropAt
+              ? `第${backdropAt}张是场景，把人物自然地放进这个场景里，人物的光线、阴影、色温、景深与透视跟场景一致。`
+              : (bgPrompt ? `把人物身后的背景换成${bgPrompt}，人物边缘融合自然、光影与背景一致。` : '人物身后的背景保持原样不变。'),
+            '像真实拍摄的竖屏口播人像照片，自然光，不要文字、不要水印、不要多人。',
+          ].filter(Boolean).join('')
+
+          const payload = await imageGatewayRequest('POST', '/v1/images/generations', {
+            model: 'gpt-image-2',
+            prompt,
+            n: 1,
+            size: ratioToImageSize('9:16', 'gpt-image-2'),
+            response_format: 'url',
+            image: urls.length === 1 ? urls[0] : urls,
+          }, 300000)
+
+          const rows = Array.isArray(payload?.data) ? payload.data : []
+          const first = rows[0]
+          const rawOut = first?.url
+            ? String(first.url).trim()
+            : first?.b64_json
+              ? `data:image/png;base64,${String(first.b64_json)}`
+              : ''
+          if (!rawOut) throw new Error('模型未返回有效融合图片，请换一张参考图或稍后重试')
+          try {
+            const qiniuUrl = await uploadImageForFusion(rawOut, `qb-fused-${Date.now()}.jpg`, selfBase)
+            if (isPublicUrl(qiniuUrl)) return qiniuUrl
+          } catch {
+            if (isPublicUrl(rawOut)) return rawOut
+            throw new Error('融合结果上传七牛云公网图床失败')
+          }
+          if (isPublicUrl(rawOut)) return rawOut
+          throw new Error('换背景/换服装生图未返回有效公网图片地址')
+        },
+        upscaleAvatarPortrait: async (input: {
+          spaceId?: string
+          avatarImgUrl: string
+          selfBase?: string
+        }) => {
+          const selfBase = String(input.selfBase || '').trim() || 'http://127.0.0.1:3080'
+          const isPublicUrl = (u: string) => /^https?:\/\//i.test(u) && !/^https?:\/\/(127\.0\.0\.1|localhost)(:|\/|$)/i.test(u)
+          const personUrl = isPublicUrl(input.avatarImgUrl)
+            ? input.avatarImgUrl
+            : await uploadImageForFusion(input.avatarImgUrl, 'qb-upscale-person.jpg', selfBase)
+          if (!personUrl) throw new Error('未获取到有效的人物公网参考图')
+
+          const prompt = [
+            '对第1张人物照片进行 4K 超清画质修复与细节增强（Image Super-Resolution & 4K Upscaling）。',
+            '严格保持原图人物的五官、脸型、神态、发型、肤色、年龄、性别、姿势、服装、背景构图与光影氛围 100% 一致，不要换人、不要改衣服、不要改背景、不要过度磨皮或塑料感美颜。',
+            '重点提升整体清晰度与 4K 专业摄影棚级细节：清晰自然的皮肤毛孔与肤质、根根分明的发丝、清澈有神的瞳孔高光、锐利真实的布料纹理与背景自然光学景深，消除压缩噪点、模糊和锯齿。',
+            '不要文字、不要水印、不要多余元素。',
+          ].join('')
+
+          const payload = await imageGatewayRequest('POST', '/v1/images/generations', {
+            model: 'gpt-image-2',
+            prompt,
+            n: 1,
+            size: ratioToImageSize('9:16', 'gpt-image-2'),
+            response_format: 'url',
+            image: personUrl,
+          }, 300000)
+
+          const rows = Array.isArray(payload?.data) ? payload.data : []
+          const first = rows[0]
+          const rawOut = first?.url
+            ? String(first.url).trim()
+            : first?.b64_json
+              ? `data:image/png;base64,${String(first.b64_json)}`
+              : ''
+          if (!rawOut) throw new Error('模型未返回有效 4K 高清图片，请稍后重试')
+          try {
+            const qiniuUrl = await uploadImageForFusion(rawOut, `qb-hd4k-${Date.now()}.jpg`, selfBase)
+            if (isPublicUrl(qiniuUrl)) return qiniuUrl
+          } catch {
+            if (isPublicUrl(rawOut)) return rawOut
+            throw new Error('4K 高清结果上传七牛云公网图床失败')
+          }
+          if (isPublicUrl(rawOut)) return rawOut
+          throw new Error('4K 图片高清化未返回有效公网图片地址')
+        },
+      }),
+      // ---------- 公共素材库（音色库 / 情感参考 / 曲库 / 音效 / 贴纸 / 字体 / 空镜 / 片头片尾 / 视觉预设） ----------
+      ...registerPublicAssetsRoutes({
+        register,
+        sendJson,
+        readJson,
+        sameOrigin,
+        resolveFfmpeg,
+        fetchCloudStyleLibrary: async () => {
+          if (!config.newApiToken) return { scenes: [], outfits: [] }
+          const base = validateBase(config.newApiBaseUrl)
+          const token = normalizeToken(config.newApiToken)
+          const response = await fetch(`${base}/v1/xiaocong/style-library`, {
+            headers: { accept: 'application/json', authorization: `Bearer ${token}` },
+            signal: AbortSignal.timeout(15000),
+          })
+          const payload = await response.json().catch(() => null) as any
+          if (!response.ok || payload?.success === false) return { scenes: [], outfits: [] }
+          const data = payload?.data || {}
+          return {
+            scenes: Array.isArray(data.scenes) ? data.scenes : [],
+            outfits: Array.isArray(data.outfits) ? data.outfits : [],
+          }
+        },
+        synthesizeVoicePreview: async ({ voiceId, instruction, text }) => {
+          const previewModelType = /^\d+$/.test(voiceId) ? 1 : 2
+          const previewVoiceAsset = previewModelType === 2 ? loadAssetLibrary().voices.find(item => voiceMatchesID(item, voiceId)) : undefined
+          const previewModelCode = String(previewVoiceAsset?.modelCode || '').trim()
+          const payload = await digitalHumanRequest('POST', '/v1/xiaocong/digital-human/tts', {
+            text: text || '你好，这是公共音色试听效果，自然清晰，适合短视频口播。',
+            voice_id: voiceId,
+            instruction: instruction || '自然口播语气，清晰流畅，不要播音腔。',
+            model_type: previewModelType,
+            ...(previewModelCode ? { voice_model_code: previewModelCode } : {}),
+            language: 'zh',
+          }, 120_000)
+          const audioUrl = String(payload?.data?.audio_url || payload?.audio_url || '').trim()
+          if (!/^https?:\/\//i.test(audioUrl)) throw new Error('配音接口未返回试听音频地址')
+          const resp = await fetch(audioUrl, { signal: AbortSignal.timeout(45_000) })
+          if (!resp.ok) throw new Error(`下载试听音频失败 (${resp.status})`)
+          return Buffer.from(await resp.arrayBuffer())
+        },
+      }),
+      // ---------- 统一原子工具层（Toolbox HTTP API：目录 / 健康度 / 日志 / 调用） ----------
+      ...registerToolboxRoutes({
+        register,
+        sendJson,
+        readJson,
+        sameOrigin,
       }),
 
       register('/digital-human-studio/templates/apply', async (req, res) => {
@@ -10496,6 +11702,96 @@ ${angleGuide}
           presentCall: (args) => ({ card: 'generic', title: 'dh_ingest_local_folder', kind: 'other', rawInput: args }),
         }),
       ),
+      trackTool(ctx,
+        defineTool({
+          name: 'dh_public_assets_list',
+          description:
+            '查看全局「公共素材库」里已有的音色库(voices)、情感参考(emotions)、曲库(music)、音效(sfx)、贴纸(stickers)、字体(fonts)、空镜(broll)、片头片尾(intro_outro)、花字与色卡(presets)。在挑选配音音色/情感参考/背景音乐/音效或给公共素材整理标签前先调用。',
+          parameters: {
+            category: {
+              type: 'string',
+              description: '可选分类：all | voices | emotions | music | sfx | stickers | fonts | broll | intro_outro | presets，默认 all',
+            },
+          },
+          output: { schema: { type: 'object', additionalProperties: true }, render: renderJson },
+          async execute(args) {
+            const cat = String(args.category || 'all').trim()
+            const env = await invokeTool<any, any>('asset.manage', { action: 'list', category: cat }, { source: 'chat' })
+            if (!env.ok) return toLosslessJson({ success: false, error: env.error?.message || '读取公共素材库失败', traceId: env.traceId }) as any
+            if (cat !== 'all' && isValidCategory(cat)) {
+              return toLosslessJson({ success: true, category: cat, count: env.data?.count || 0, items: env.data?.items || [], traceId: env.traceId }) as any
+            }
+            return toLosslessJson({
+              success: true,
+              counts: env.data?.counts || {},
+              ...(env.data?.byCategory || {}),
+              traceId: env.traceId,
+            }) as any
+          },
+          presentCall: (args) => ({ card: 'generic', title: 'dh_public_assets_list', kind: 'other', rawInput: args }),
+        }),
+      ),
+      trackTool(ctx,
+        defineTool({
+          name: 'dh_public_assets_import',
+          description:
+            '把本地文件入库到全局「公共素材库」，或直接从本地视频中提取音色样本(voices)/情感参考(emotions)/背景音乐(BGM)/音效(SFX)入库，或更新已有公共素材的标签与备注。用户说「把这个视频的音乐/音效/人声/情感参考提取入库」「把这些音频加到公共素材库」时必须调用本工具。',
+          parameters: {
+            action: {
+              type: 'string',
+              description: '必填：import_file（拷入本地素材文件） | extract_audio（从视频提取音频入库） | update_meta（更新标签和备注）',
+            },
+            category: {
+              type: 'string',
+              description: '目标分类：voices | emotions | music | sfx | stickers | fonts | broll | intro_outro（extract_audio 支持 voices / emotions / music / sfx）',
+            },
+            sourcePath: { type: 'string', description: '本地源文件绝对路径或 ~/...（import_file / extract_audio 必填）' },
+            outputName: { type: 'string', description: '可选：入库后的素材名称（不含扩展名）' },
+            mode: { type: 'string', description: '仅 extract_audio 可选：full（完整原声，默认） | instrumental（去人声伴奏模式）' },
+            startSec: { type: 'number', description: '仅 extract_audio 可选：起始秒数' },
+            durationSec: { type: 'number', description: '仅 extract_audio 可选：截取时长（秒）' },
+            id: { type: 'string', description: '仅 update_meta 必填：素材 id（来自 dh_public_assets_list）' },
+            tags: { type: 'array', items: { type: 'string' }, description: '可选：标签数组，如 ["轻快","干货"]' },
+            note: { type: 'string', description: '可选：用途或情绪备注' },
+          },
+          output: { schema: { type: 'object', additionalProperties: true }, render: renderJson },
+          async execute(args) {
+            const action = String(args.action || 'import_file').trim()
+            if (action === 'extract_audio') {
+              const rawExtractCat = String(args.category || 'music').trim()
+              const extractCat =
+                rawExtractCat === 'sfx' || rawExtractCat === 'voices' || rawExtractCat === 'emotions'
+                  ? rawExtractCat
+                  : 'music'
+              const env = await invokeTool<any, any>('audio.sfx', {
+                action: 'extract_from_video',
+                sourcePath: String(args.sourcePath || ''),
+                category: extractCat,
+                outputName: typeof args.outputName === 'string' ? args.outputName : undefined,
+                startSec: typeof args.startSec === 'number' ? args.startSec : undefined,
+                durationSec: typeof args.durationSec === 'number' ? args.durationSec : undefined,
+                mode: String(args.mode || '') === 'instrumental' ? 'instrumental' : 'full',
+                tags: Array.isArray(args.tags) ? args.tags.map(String) : undefined,
+                note: typeof args.note === 'string' ? args.note : undefined,
+              }, { source: 'chat' })
+              if (!env.ok) return toLosslessJson({ success: false, error: env.error?.message || '音频提取入库失败', traceId: env.traceId }) as any
+              return toLosslessJson({ success: true, ...(env.data?.extracted || env.data), traceId: env.traceId }) as any
+            }
+            const env = await invokeTool<any, any>('asset.manage', {
+              action: action === 'update_meta' ? 'update_meta' : 'import_file',
+              category: String(args.category || 'music').trim(),
+              sourcePath: typeof args.sourcePath === 'string' ? args.sourcePath : undefined,
+              outputName: typeof args.outputName === 'string' ? args.outputName : undefined,
+              id: typeof args.id === 'string' ? args.id : undefined,
+              tags: Array.isArray(args.tags) ? args.tags.map(String) : undefined,
+              note: typeof args.note === 'string' ? args.note : undefined,
+            }, { source: 'chat' })
+            if (!env.ok) return toLosslessJson({ success: false, error: env.error?.message || '素材库操作失败', traceId: env.traceId }) as any
+            return toLosslessJson({ success: true, ...(env.data?.raw || env.data), traceId: env.traceId }) as any
+          },
+          presentCall: (args) => ({ card: 'generic', title: 'dh_public_assets_import', kind: 'other', rawInput: args }),
+        }),
+      ),
       trackTool(ctx, 
         defineTool({
           name: 'dh_label_materials',
@@ -10560,7 +11856,8 @@ ${angleGuide}
           parameters: {},
           output: { schema: { type: 'object', additionalProperties: true }, render: renderJson },
           async execute() {
-            return { success: true, ...mediacrawlerCapabilityReport(mediaCrawlerPluginConfig(config)), productionRunnerIsLive: defaultProductionRunner() === liveMcRunner } as any
+            const env = await invokeTool<any, any>('research.crawl', { action: 'capability' }, { source: 'chat' })
+            return (env.ok ? { ...(env.data?.raw || {}), traceId: env.traceId } : { success: false, error: env.error?.message, traceId: env.traceId }) as any
           },
           presentCall: () => ({ card: 'generic', title: 'dh_mediacrawler_capability', kind: 'other' }),
         }),
@@ -10623,7 +11920,8 @@ ${angleGuide}
           parameters: {},
           output: { schema: { type: 'object', additionalProperties: true }, render: renderJson },
           async execute() {
-            return { success: true, ...mediacrawlerCapabilityReport(mediaCrawlerPluginConfig(config)), productionRunnerIsLive: defaultProductionRunner() === liveMcRunner } as any
+            const env = await invokeTool<any, any>('research.crawl', { action: 'capability' }, { source: 'chat' })
+            return (env.ok ? { ...(env.data?.raw || {}), traceId: env.traceId } : { success: false, error: env.error?.message, traceId: env.traceId }) as any
           },
           presentCall: () => ({ card: 'generic', title: 'dh_platform_media_capability', kind: 'other' }),
         }),
@@ -10640,12 +11938,23 @@ ${angleGuide}
           output: { schema: { type: 'object', additionalProperties: true }, render: renderJson },
           async execute(args, exec) {
             const space = spaceForAgent(exec?.agent)
-            return (await runDyDownloadPreferringCdp({
+            const source = String(args.source || '')
+            const mode = normalizeBrowserMode(config.mediaCrawlerBrowserMode)
+            if (mode === 'cdp_existing' && /douyin\.com|iesdouyin\.com/i.test(source)) {
+              return (await runDyDownloadPreferringCdp({
+                spaceId: space.id,
+                slot: String(args.slot || 'product'),
+                source,
+                pluginConfig: mediaCrawlerPluginConfig(config),
+              })) as any
+            }
+            const env = await invokeTool<any, any>('research.crawl', {
+              action: 'download',
               spaceId: space.id,
               slot: String(args.slot || 'product'),
-              source: String(args.source || ''),
-              pluginConfig: mediaCrawlerPluginConfig(config),
-            })) as any
+              source,
+            }, { source: 'chat' })
+            return (env.ok ? { ...(env.data?.raw || {}), traceId: env.traceId } : { success: false, error: env.error?.message, traceId: env.traceId }) as any
           },
           presentCall: (args) => ({ card: 'generic', title: 'dh_platform_media_download', kind: 'other', rawInput: args }),
         }),
@@ -10661,18 +11970,13 @@ ${angleGuide}
           output: { schema: { type: 'object', additionalProperties: true }, render: renderJson },
           async execute(args, exec) {
             const space = spaceForAgent(exec?.agent)
-            const id = String(args.id || '').trim()
-            if (id) {
-              const task = getMcTask(space.id, id)
-              if (!task) return { success: false, error: '任务不存在' } as any
-              return { success: true, task, capability: mediacrawlerCapabilityReport(mediaCrawlerPluginConfig(config)) } as any
-            }
-            const limit = Number(args.limit || 20)
-            return {
-              success: true,
-              tasks: listMcTasks(space.id, Number.isFinite(limit) ? limit : 20),
-              capability: mediacrawlerCapabilityReport(mediaCrawlerPluginConfig(config)),
-            } as any
+            const env = await invokeTool<any, any>('research.crawl', {
+              action: 'download_status',
+              spaceId: space.id,
+              taskId: args.id ? String(args.id).trim() : undefined,
+              limit: args.limit != null ? Number(args.limit) : 20,
+            }, { source: 'chat' })
+            return (env.ok ? { ...(env.data?.raw || {}), traceId: env.traceId } : { success: false, error: env.error?.message || '任务不存在', traceId: env.traceId }) as any
           },
           presentCall: (args) => ({ card: 'generic', title: 'dh_platform_media_status', kind: 'other', rawInput: args }),
         }),
@@ -10681,7 +11985,7 @@ ${angleGuide}
         defineTool({
           name: 'dh_platform_keyword_search',
           description:
-            'Keyword search via MediaCrawler --type search (NOT a platform hot-board). Returns metadata hits with sourceKind=keyword_search, collectedAt, and sample like/comment counts when present. No media/comment download. Cap <=10. Does not read cookies or reuse publish sessions.',
+            'Keyword search via MediaCrawler --type search (NOT a platform hot-board). Uses the current company authorized account cookie when one exists. Returns metadata hits with sourceKind=keyword_search. No media/comment download. Cap <=10.',
           parameters: {
             keywords: { type: 'string', description: 'Search keyword (required)' },
             platform: { type: 'string', description: 'dy|xhs|ks|bili|wb (default dy)' },
@@ -10695,15 +11999,16 @@ ${angleGuide}
           output: { schema: { type: 'object', additionalProperties: true }, render: renderJson },
           async execute(args, exec) {
             const space = spaceForAgent(exec?.agent)
-            return (await runPlatformKeywordSearch({
+            const env = await invokeTool<any, any>('research.crawl', {
+              action: 'search',
               spaceId: space.id,
-              platform: (String(args.platform || 'dy').trim() || 'dy') as any,
+              platform: args.platform ? String(args.platform) : 'dy',
               keywords: String(args.keywords || '').trim(),
-              maxNotes: Math.min(10, Math.max(1, Number(args.maxNotes || 10) || 10)),
-              browserMode: normalizeBrowserMode(args.browserMode ?? config.mediaCrawlerBrowserMode),
-              cdpPort: normalizeCdpPort((args as any).cdpPort ?? config.mediaCrawlerCdpPort, 9222),
-              pluginConfig: mediaCrawlerPluginConfig(config),
-            })) as any
+              maxNotes: args.maxNotes != null ? Number(args.maxNotes) : 10,
+              browserMode: args.browserMode ? String(args.browserMode) : undefined,
+              cdpPort: (args as any).cdpPort != null ? Number((args as any).cdpPort) : undefined,
+            }, { source: 'chat' })
+            return (env.ok ? { ...(env.data?.raw || {}), traceId: env.traceId } : { success: false, error: env.error?.message, traceId: env.traceId }) as any
           },
           presentCall: (args) => ({ card: 'generic', title: 'dh_platform_keyword_search', kind: 'other', rawInput: args }),
         }),
@@ -10722,15 +12027,15 @@ ${angleGuide}
           output: { schema: { type: 'object', additionalProperties: true }, render: renderJson },
           async execute(args, exec) {
             const space = spaceForAgent(exec?.agent)
-            return (await runCommentWordcloud({
+            const env = await invokeTool<any, any>('research.crawl', {
+              action: 'wordcloud',
               spaceId: space.id,
               text: String(args.text || ''),
               filename: String(args.filename || ''),
               fixtureLabeled: !!(args as any).fixtureLabeled,
               sourceLabel: String((args as any).sourceLabel || args.filename || '').slice(0, 120),
-              mediaCrawlerRoot: mediaCrawlerPluginConfig(config).mediaCrawlerRoot,
-              mediaCrawlerPython: mediaCrawlerPluginConfig(config).mediaCrawlerPython,
-            })) as any
+            }, { source: 'chat' })
+            return (env.ok ? { ...(env.data?.raw || {}), traceId: env.traceId } : { success: false, error: env.error?.message, traceId: env.traceId }) as any
           },
           presentCall: (args) => ({ card: 'generic', title: 'dh_comment_wordcloud', kind: 'other', rawInput: args }),
         }),
@@ -10746,9 +12051,13 @@ ${angleGuide}
           output: { schema: { type: 'object', additionalProperties: true }, render: renderJson },
           async execute(args, exec) {
             const space = spaceForAgent(exec?.agent)
-            const task = cancelMcTask(space.id, String(args.id || ''))
-            if (!task) return { success: false, error: '任务不存在' } as any
-            return { success: true, task, capability: mediacrawlerCapabilityReport(mediaCrawlerPluginConfig(config)) } as any
+            const env = await invokeTool<any, any>('research.crawl', {
+              action: 'cancel',
+              spaceId: space.id,
+              taskId: String(args.id || ''),
+            }, { source: 'chat' })
+            if (!env.ok || !env.data?.raw) return { success: false, error: env.error?.message || '任务不存在', traceId: env.traceId } as any
+            return { success: true, task: env.data.raw, capability: mediacrawlerCapabilityReport(mediaCrawlerPluginConfig(config)), traceId: env.traceId } as any
           },
           presentCall: (args) => ({ card: 'generic', title: 'dh_platform_media_cancel', kind: 'other', rawInput: args }),
         }),
@@ -10957,14 +12266,14 @@ ${angleGuide}
           output: { schema: { type: 'object', additionalProperties: true }, render: renderJson },
           async execute(args: any = {}) {
             if (!args.path) return { success: false, error: '需要 path（含 videos[] 的配方）' }
-            const body: Record<string, unknown> = {
+            const payload: Record<string, unknown> = {
               path: expandPath(String(args.path)),
               concurrency: Number(args.concurrency || 2),
               preset: String(args.preset || 'final'),
             }
-            if (args.out_dir) body.out_dir = expandPath(String(args.out_dir))
-            const r = await vcFetch('/xcy/render_batch', body)
-            return r.data ?? { success: false, error: r.error }
+            if (args.out_dir) payload.out_dir = expandPath(String(args.out_dir))
+            const env = await invokeTool<any, any>('render.quick_edit', { action: 'batch', payload }, { source: 'chat' })
+            return env.ok ? { ...(env.data?.raw || {}), traceId: env.traceId } : { success: false, error: env.error?.message, suggestion: env.error?.suggestion, traceId: env.traceId }
           },
           presentCall: () => ({ card: 'generic', title: 'dh_render_batch', kind: 'other' }),
         }),
@@ -10981,11 +12290,12 @@ ${angleGuide}
           output: { schema: { type: 'object', additionalProperties: true }, render: renderJson },
           async execute(args: any = {}) {
             if (!args.path) return { success: false, error: '需要 path' }
-            const r = await vcFetch('/xcy/qc', {
+            const env = await invokeTool<any, any>('video.qc', {
               path: expandPath(String(args.path)),
-              expected_duration: args.expected_duration,
-            })
-            return r.data ?? { success: false, error: r.error }
+              expectedDurationSec: args.expected_duration != null ? Number(args.expected_duration) : undefined,
+            }, { source: 'chat' })
+            if (!env.ok) return { success: false, error: env.error?.message, suggestion: env.error?.suggestion, traceId: env.traceId }
+            return { success: true, ...env.data, fallbackUsed: env.fallbackUsed, traceId: env.traceId }
           },
           presentCall: () => ({ card: 'generic', title: 'dh_qc_video', kind: 'other' }),
         }),
@@ -11012,8 +12322,18 @@ ${angleGuide}
             if (args.path) list.push(expandPath(String(args.path)))
             const unique = Array.from(new Set(list)).slice(0, 100)
             if (!unique.length) return { success: false, error: '请提供 path 或 paths' }
-            const r = await vcFetch('/xcy/probe', { paths: unique })
-            return r.data ?? { success: false, error: r.error || '探测失败' }
+            if (unique.length === 1) {
+              const env = await invokeTool<any, any>('video.probe', { path: unique[0] }, { source: 'chat' })
+              if (!env.ok) return { success: false, error: env.error?.message, suggestion: env.error?.suggestion, traceId: env.traceId }
+              const d = env.data || {}
+              const item = { path: unique[0], exists: true, duration: d.durationSec, width: d.width, height: d.height, fps: d.fps, has_audio: d.hasAudio, kind: d.hasVideo ? 'video' : (d.hasAudio ? 'audio' : 'other'), ...d }
+              return { success: true, ...item, items: [item], traceId: env.traceId }
+            }
+            const results = await Promise.all(unique.map((p) => invokeTool<any, any>('video.probe', { path: p }, { source: 'chat' })))
+            const items = results.map((env, idx) => env.ok
+              ? { path: unique[idx], exists: true, duration: env.data?.durationSec, width: env.data?.width, height: env.data?.height, fps: env.data?.fps, has_audio: env.data?.hasAudio, kind: env.data?.hasVideo ? 'video' : 'audio', ...env.data }
+              : { path: unique[idx], exists: existsSync(unique[idx]), error: env.error?.message })
+            return { success: true, count: items.length, items }
           },
           presentCall: () => ({ card: 'generic', title: 'dh_probe_video', kind: 'other' }),
         }),
@@ -11036,17 +12356,17 @@ ${angleGuide}
           async execute(args: any = {}) {
             const src = expandPath(String(args.path || '').trim())
             if (!src) return { success: false, error: '请提供本地音视频 path' }
-            const body: Record<string, unknown> = {
+            const env = await invokeTool<any, any>('video.transcribe', {
               path: src,
               language: String(args.language || 'zh'),
               model: String(args.model || 'small'),
               words: Boolean(args.words),
-              max_chars: Number(args.max_chars || 14),
+              maxChars: Number(args.max_chars || 14),
+              srtOut: args.srt_out ? expandPath(String(args.srt_out)) : undefined,
               force: Boolean(args.force),
-            }
-            if (args.srt_out) body.srt_out = expandPath(String(args.srt_out))
-            const r = await vcFetch('/xcy/transcribe', body)
-            return r.data ?? { success: false, error: r.error || '转写失败' }
+            }, { source: 'chat' })
+            if (!env.ok) return { success: false, error: env.error?.message || '转写失败', suggestion: env.error?.suggestion, traceId: env.traceId }
+            return { success: true, ...env.data, traceId: env.traceId }
           },
           presentCall: () => ({ card: 'generic', title: 'dh_transcribe', kind: 'other' }),
         }),
@@ -11398,13 +12718,17 @@ ${angleGuide}
             limit: { type: 'number', description: '可选：返回条数上限（默认 24，最大 100）' },
           },
           output: { schema: { type: 'object', additionalProperties: true }, render: renderJson },
-          execute: async (args) => toLosslessJson(listCodeAnimStyles({
-            query: String((args as any)?.query || ''),
-            series: String((args as any)?.series || ''),
-            featuredOnly: !!(args as any)?.featured,
-            hasStill: !!(args as any)?.has_still,
-            limit: (args as any)?.limit ? Number((args as any).limit) : undefined,
-          })),
+          execute: async (args) => {
+            const env = await invokeTool<any, any>('render.code_anim', {
+              action: 'list',
+              query: String((args as any)?.query || ''),
+              series: String((args as any)?.series || ''),
+              featuredOnly: !!(args as any)?.featured,
+              hasStill: !!(args as any)?.has_still,
+              limit: (args as any)?.limit ? Number((args as any).limit) : undefined,
+            }, { source: 'chat' })
+            return toLosslessJson(env.ok ? { ...(env.data?.raw || env.data), traceId: env.traceId } : { success: false, error: env.error?.message, traceId: env.traceId })
+          },
           presentCall: (args) => ({
             card: 'generic',
             title: `检索代码动画风格${(args as any)?.query ? `：${String((args as any).query)}` : ''}`,
@@ -11425,7 +12749,12 @@ ${angleGuide}
           execute: async (args) => {
             const oriRaw = String((args as any)?.orientation || 'auto').trim().toLowerCase()
             const ori = oriRaw === 'vertical' ? 'vertical' : oriRaw === 'horizontal' ? 'horizontal' : 'auto'
-            return toLosslessJson(getCodeAnimStyle(String((args as any)?.id || ''), ori)) as Record<string, any>
+            const env = await invokeTool<any, any>('render.code_anim', {
+              action: 'get',
+              id: String((args as any)?.id || ''),
+              orientation: ori,
+            }, { source: 'chat' })
+            return toLosslessJson(env.ok ? { ...(env.data?.raw || env.data), traceId: env.traceId } : { success: false, error: env.error?.message, traceId: env.traceId }) as Record<string, any>
           },
           presentCall: (args) => ({
             card: 'generic',
@@ -11454,28 +12783,29 @@ ${angleGuide}
           output: { schema: { type: 'object', additionalProperties: true }, render: renderJson },
           execute: async (args) => {
             const spaceId = activeSpaceId
-            const htmlPath = (args as any)?.html_path ? expandPath(String((args as any).html_path)) : undefined
-            const outputPath = (args as any)?.output_path ? expandPath(String((args as any).output_path)) : undefined
-            const rendered = await renderCodeAnimHtml({
-              htmlPath,
+            const env = await invokeTool<any, any>('render.code_anim', {
+              action: 'render',
+              htmlPath: (args as any)?.html_path ? expandPath(String((args as any).html_path)) : undefined,
               html: typeof (args as any)?.html === 'string' ? (args as any).html : undefined,
-              outputPath,
+              outputPath: (args as any)?.output_path ? expandPath(String((args as any).output_path)) : undefined,
               width: (args as any)?.width ? Number((args as any).width) : undefined,
               height: (args as any)?.height ? Number((args as any).height) : undefined,
               fps: (args as any)?.fps ? Number((args as any).fps) : undefined,
               duration: (args as any)?.duration ? Number((args as any).duration) : undefined,
               transparent: !!(args as any)?.transparent,
               workDir: join(spaceAssetRoot(spaceId), 'code-anim'),
-            })
-            if (!rendered.success || !rendered.output) return toLosslessJson(rendered)
+            }, { source: 'chat' })
+            if (!env.ok) return toLosslessJson({ success: false, error: env.error?.message || '渲染代码动画失败', suggestion: env.error?.suggestion, traceId: env.traceId })
+            const rendered = env.data?.raw || env.data || {}
+            const output = String(rendered.output || env.data?.outputPath || '')
             let work: any = undefined
-            if ((args as any)?.import_to_works && !rendered.transparent && existsSync(rendered.output)) {
+            if ((args as any)?.import_to_works && !rendered.transparent && output && existsSync(output)) {
               try {
                 const title = String((args as any)?.title || '代码动画成片').trim()
-                work = importExport(spaceId, title.endsWith('.mp4') ? title : `${title}.mp4`, readFileSync(rendered.output))
+                work = importExport(spaceId, title.endsWith('.mp4') ? title : `${title}.mp4`, readFileSync(output))
               } catch { /* non-fatal */ }
             }
-            return toLosslessJson({ ...rendered, spaceId, ...(work ? { work } : {}) })
+            return toLosslessJson({ ...rendered, output, spaceId, traceId: env.traceId, ...(work ? { work } : {}) })
           },
           presentCall: (args) => ({
             card: 'generic',
@@ -12357,6 +13687,152 @@ ${angleGuide}
       ),
       trackTool(ctx,
         defineTool({
+          name: 'dh_edit_template_schema',
+          description:
+            '获取声明式剪辑模板协议 EditTemplateSpec v1.0.0 的完整字段约束、引擎枚举、11种版式原语与行业分类列表。AI 根据参考视频和客户提示词构建新剪辑模板前，必须先调用本工具对齐合法字段。',
+          parameters: {},
+          output: { schema: { type: 'object', additionalProperties: true }, render: renderJson },
+          async execute() {
+            return toLosslessJson({
+              success: true,
+              schema: getEditTemplateProtocolSchema(),
+            }) as any
+          },
+          presentCall: (args) => ({ card: 'generic', title: 'dh_edit_template_schema', kind: 'other', rawInput: args }),
+        }),
+      ),
+      trackTool(ctx,
+        defineTool({
+          name: 'dh_edit_template_list',
+          description:
+            '分页检索剪辑模板库（含内置预设、AI复刻模板与客户自定义模板），支持按关键词、层级（basic/refined）、来源（builtin/custom/ai_cloned）与标签筛选。',
+          parameters: {
+            q: { type: 'string', description: '搜索关键词（匹配名称、副标题、标签、ID）' },
+            kind: { type: 'string', description: '模板大类筛选：koubo（口播模板）、animation（动画模板）或 hybrid（混剪模板）' },
+            tier: { type: 'string', description: '层级筛选：简易 或 精致' },
+            source: { type: 'string', description: '来源筛选：builtin | custom | ai_cloned | cloud | imported' },
+            category: { type: 'string', description: '行业/场景分类，如 vlog_collage / mouth_broadcast / data_authority' },
+            page: { type: 'number', description: '页码，默认 1' },
+            pageSize: { type: 'number', description: '每页条数，默认 24' },
+            include_space_only: { type: 'boolean', description: '是否仅查当前公司空间模板' },
+          },
+          output: { schema: { type: 'object', additionalProperties: true }, render: renderJson },
+          async execute(args, exec) {
+            const space = spaceForAgent(exec?.agent)
+            const result = listEditTemplates({
+              q: args.q ? String(args.q) : undefined,
+              kind: args.kind ? (String(args.kind) as any) : undefined,
+              tier: args.tier ? (String(args.tier) as any) : undefined,
+              source: args.source ? (String(args.source) as any) : undefined,
+              category: args.category ? (String(args.category) as any) : undefined,
+              page: args.page ? Number(args.page) : 1,
+              pageSize: args.pageSize ? Number(args.pageSize) : 24,
+              spaceId: args.include_space_only ? space.id : undefined,
+            })
+            return toLosslessJson({
+              success: true,
+              ...result,
+            }) as any
+          },
+          presentCall: (args) => ({ card: 'generic', title: 'dh_edit_template_list', kind: 'other', rawInput: args }),
+        }),
+      ),
+      trackTool(ctx,
+        defineTool({
+          name: 'dh_edit_template_get',
+          description: '按模板 ID 读取单个剪辑模板的完整 EditTemplateSpec JSON 协议定义（含字幕、镜头、转场、11种版式比例、BGM 与参考溯源）。',
+          parameters: {
+            id: { type: 'string', description: '剪辑模板 ID（如 collage_vlog、chijin_red 或自定义模板 ID）' },
+          },
+          output: { schema: { type: 'object', additionalProperties: true }, render: renderJson },
+          async execute(args) {
+            const id = String(args.id || '').trim()
+            if (!id) return toLosslessJson({ success: false, error: '请传入剪辑模板 id' }) as any
+            const spec = getEditTemplateSpec(id)
+            if (!spec) return toLosslessJson({ success: false, error: `未找到剪辑模板：${id}` }) as any
+            return toLosslessJson({ success: true, spec }) as any
+          },
+          presentCall: (args) => ({ card: 'generic', title: 'dh_edit_template_get', kind: 'other', rawInput: args }),
+        }),
+      ),
+      trackTool(ctx,
+        defineTool({
+          name: 'dh_edit_template_save',
+          description:
+            '保存或更新一个符合 EditTemplateSpec v1.0.0 协议的剪辑模板到本地模板库（同时立即出现在侧边栏「模板→剪辑模板」和 Step 7 剪辑模板选择器中）。内置预设受保护不会被覆写，同名会自动派生副本。',
+          parameters: {
+            spec: {
+              type: 'object',
+              additionalProperties: true,
+              description: '完整的 EditTemplateSpec v1.0.0 对象（含 id/name/tier/source/engine/style/subtitle/pacing/layouts/bgm/provenance 等字段）',
+            },
+            visibility: {
+              type: 'string',
+              description: '可选可见性覆盖：public（所有公司可见，默认）或 space（仅当前公司空间可见）',
+            },
+          },
+          output: { schema: { type: 'object', additionalProperties: true }, render: renderJson },
+          async execute(args, exec) {
+            const rawSpec = (args.spec && typeof args.spec === 'object' ? { ...(args.spec as Record<string, any>) } : { ...(args as Record<string, any>) })
+            delete rawSpec.spec
+            if (!rawSpec.name || !String(rawSpec.name).trim()) {
+              return toLosslessJson({ success: false, error: '缺少必填字段 spec.name（模板展示名称）' }) as any
+            }
+            const space = spaceForAgent(exec?.agent)
+            const vis = String(args.visibility || rawSpec.visibility || 'public').trim()
+            if (vis === 'space') {
+              rawSpec.visibility = 'space'
+              rawSpec.spaceId = rawSpec.spaceId || space.id
+            } else {
+              rawSpec.visibility = 'public'
+            }
+            if (!rawSpec.source || rawSpec.source === 'builtin') {
+              rawSpec.source = rawSpec.provenance?.referenceVideoUrl || rawSpec.provenance?.referenceVideoPath ? 'ai_cloned' : 'custom'
+            }
+            const saved = saveEditTemplateSpec(rawSpec as any, { allowOverwriteBuiltin: false })
+            return toLosslessJson({
+              success: true,
+              summary: toEditTemplateSummary(saved),
+              spec: saved,
+              hint: `剪辑模板「${saved.name}」（${saved.id}）已入库，现可在侧边栏「模板 → 剪辑模板」及 Step 7 剪辑模板中直接选用。`,
+            }) as any
+          },
+          presentCall: (args) => ({ card: 'generic', title: 'dh_edit_template_save', kind: 'other', rawInput: args }),
+        }),
+      ),
+      trackTool(ctx,
+        defineTool({
+          name: 'dh_edit_template_duplicate',
+          description: '基于已有剪辑模板（内置或自定义）派生一个新模板副本，方便在此基础上按客户需求微调参数。',
+          parameters: {
+            id: { type: 'string', description: '源剪辑模板 ID' },
+            name: { type: 'string', description: '新模板名称（可选，默认自动追加「副本」）' },
+            new_id: { type: 'string', description: '新模板英文 ID（可选，留空自动生成）' },
+            space_only: { type: 'boolean', description: '是否仅当前公司空间可见（默认 false）' },
+          },
+          output: { schema: { type: 'object', additionalProperties: true }, render: renderJson },
+          async execute(args, exec) {
+            const sourceId = String(args.id || '').trim()
+            if (!sourceId) return toLosslessJson({ success: false, error: '请传入源模板 id' }) as any
+            const space = spaceForAgent(exec?.agent)
+            const cloned = duplicateEditTemplateSpec(sourceId, {
+              name: args.name ? String(args.name) : undefined,
+              id: args.new_id ? String(args.new_id) : undefined,
+              spaceId: args.space_only ? space.id : undefined,
+            })
+            if (!cloned) return toLosslessJson({ success: false, error: `源剪辑模板不存在：${sourceId}` }) as any
+            return toLosslessJson({
+              success: true,
+              summary: toEditTemplateSummary(cloned),
+              spec: cloned,
+              hint: `已从「${sourceId}」派生新剪辑模板「${cloned.name}」（${cloned.id}）。`,
+            }) as any
+          },
+          presentCall: (args) => ({ card: 'generic', title: 'dh_edit_template_duplicate', kind: 'other', rawInput: args }),
+        }),
+      ),
+      trackTool(ctx,
+        defineTool({
           name: 'dh_douyin_index',
           description:
             '查询抖音创作者中心「抖音指数（算数指数）」数据（综合指数、搜索/内容指数、趋势曲线、关联热词与热门视频）。默认复用平台账号的抖音创作者登录态或独立抖音指数登录态。',
@@ -12386,6 +13862,82 @@ ${angleGuide}
             return toLosslessJson({ ...res, spaceId: space.id }) as any
           },
           presentCall: (args) => ({ card: 'generic', title: 'dh_douyin_index', kind: 'other', rawInput: args }),
+        }),
+      ),
+      trackTool(ctx,
+        defineTool({
+          name: 'dh_hot_research_start',
+          description:
+            '发起一条抖音热点中心（douhot.douyin.com）AI 智能调研任务：AI 会自动读取当前公司档案推导垂类与关键词（也可手动传 keywords），采集低粉爆款视频榜、高涨粉率视频榜、高完播率视频榜、内容词趋势与热门黑马账号，并生成对应解答和可执行选题，同时写入任务记录。',
+          parameters: {
+            keywords: { type: 'string', description: '可选，逗号分隔的自定义关键词；留空则由 AI 根据当前公司行业档案自动出词' },
+            category: { type: 'string', description: '可选，垂类方向' },
+            time_range: { type: 'string', description: '时间范围：1h / 1d / 3d / 7d，默认 1d' },
+            wait: { type: 'boolean', description: '是否等待采集与 AI 解答完成后再返回（默认 true）' },
+          },
+          output: { schema: { type: 'object', additionalProperties: true }, render: renderJson },
+          async execute(args, exec) {
+            const space = spaceForAgent(exec?.agent)
+            const kws = String(args.keywords || '').split(/[,，、\s]+/).map((s) => s.trim()).filter(Boolean)
+            const task = await startHotResearchTask(ctx, {
+              spaceId: space.id,
+              spaceName: space.name,
+              brief: space.brief,
+              trigger: 'chat_ai',
+              keywords: kws,
+              category: args.category ? String(args.category) : '',
+              timeRange: (args.time_range as any) || '1d',
+              headless: true,
+              waitForComplete: args.wait !== false,
+            })
+            return toLosslessJson({ success: task.status === 'done' || task.status === 'planning' || task.status === 'collecting', spaceId: space.id, task }) as any
+          },
+          presentCall: (args) => ({ card: 'generic', title: 'dh_hot_research_start', kind: 'other', rawInput: args }),
+        }),
+      ),
+      trackTool(ctx,
+        defineTool({
+          name: 'dh_hot_research_list',
+          description: '列出当前公司空间已保存的抖音热点中心 AI 调研任务记录（含关键词、状态、样本数与 AI 结论摘要）。',
+          parameters: {},
+          output: { schema: { type: 'object', additionalProperties: true }, render: renderJson },
+          async execute(_args, exec) {
+            const space = spaceForAgent(exec?.agent)
+            const tasks = loadHotResearchTasks(space.id)
+            return toLosslessJson({
+              success: true,
+              spaceId: space.id,
+              count: tasks.length,
+              tasks: tasks.map((t) => ({
+                id: t.id,
+                status: t.status,
+                trigger: t.trigger,
+                category: t.category,
+                keywords: t.keywords,
+                timeRange: t.timeRange,
+                createdAt: t.createdAt,
+                summary: t.answer?.summary || t.error || t.stageText,
+              })),
+            }) as any
+          },
+          presentCall: () => ({ card: 'generic', title: 'dh_hot_research_list', kind: 'other', rawInput: {} }),
+        }),
+      ),
+      trackTool(ctx,
+        defineTool({
+          name: 'dh_hot_research_get',
+          description: '获取某一条抖音热点中心 AI 调研任务的完整数据（低粉爆款、高涨粉视频、内容词趋势、黑马账号与 AI 对应解答）。',
+          parameters: {
+            task_id: { type: 'string', description: '调研任务 ID（不传则返回最新一条）' },
+          },
+          output: { schema: { type: 'object', additionalProperties: true }, render: renderJson },
+          async execute(args, exec) {
+            const space = spaceForAgent(exec?.agent)
+            const taskId = String(args.task_id || '').trim()
+            const task = taskId ? getHotResearchTask(space.id, taskId) : (loadHotResearchTasks(space.id)[0] || null)
+            return toLosslessJson({ success: Boolean(task), spaceId: space.id, task }) as any
+          },
+          presentCall: (args) => ({ card: 'generic', title: 'dh_hot_research_get', kind: 'other', rawInput: args }),
         }),
       ),
       trackTool(ctx, 
@@ -12815,12 +14367,15 @@ ${angleGuide}
         defineTool({
           name: 'dh_avatar_create_image',
           description:
-            'Digital Human Studio: generate an image through XiaocongAPI POST /v1/images/generations. Pass the prompt and a XiaocongAPI image model id.',
+            'Digital Human Studio: generate or edit an image (text-to-image or image-to-image with reference images) through XiaocongAPI POST /v1/images/generations. Pass prompt, optional model, optional ratio/size, and optional image/reference_images (local file path, data URL, or public https URL; local images are auto-uploaded).',
           parameters: {
             prompt: { type: 'string', description: 'Image prompt.' },
-            model: { type: 'string', description: 'XiaocongAPI image model id from the image models list.' },
+            model: { type: 'string', description: 'XiaocongAPI image model id from the image models list (e.g. gpt-image-2).' },
             model_code: { type: 'string', description: 'Alias of model.' },
             ratio: { type: 'string', description: 'Optional aspect ratio, e.g. 1:1, 9:16, 16:9.' },
+            size: { type: 'string', description: 'Optional explicit size, e.g. 1024x1536.' },
+            image: { type: 'string', description: 'Optional single reference image (public https URL, local file path, or data URL) for image-to-image / face-consistent editing.' },
+            reference_images: { type: 'array', items: { type: 'string' }, description: 'Optional list of reference images (public https URLs, local file paths, or data URLs) for multi-image fusion or face-consistent generation.' },
             title: { type: 'string', description: 'Optional task title.' },
           },
           output: { schema: { type: 'object', additionalProperties: true }, render: renderJson },
@@ -12828,7 +14383,7 @@ ${angleGuide}
             if (!String(args.prompt || '').trim()) throw new Error('prompt 不能为空')
             const listed = await listImageModels()
             const requested = String(args.model || args.model_code || '').trim()
-            const model = requested || listed.models[0] || ''
+            const model = requested || listed.models.find(m => /gpt-image/i.test(m)) || listed.models[0] || ''
             if (!model) throw new Error(listed.note || '小葱 API 还没有可用的生图模型')
             return createImageJob({ ...args, model }, exec?.agent)
           },
@@ -12906,13 +14461,136 @@ ${angleGuide}
           presentCall: (args) => ({ card: 'generic', title: 'dh_avatar_task', kind: 'other', rawInput: args }),
         }),
       ),
+      trackTool(ctx,
+        defineTool({
+          name: 'dh_env_install_guide',
+          description:
+            '获取本机 Xiaocongseek 运行环境安装与排障指南：返回操作系统/架构、9 项运行环境实时检测结果、每项精确安装目录/虚拟环境路径、校验命令、国内镜像手动安装命令、常见兼容性排障方案以及 MCP/HTTP 接口信息。当用户让 AI 帮忙安装或修复本机环境时必先调用此工具。',
+          parameters: {},
+          output: { schema: { type: 'object', additionalProperties: true }, render: renderJson },
+          async execute() {
+            const engineRoot = resolveActiveEngineRoot(config)
+            return { success: true, ...buildEnvInstallGuide({ engineRoot }) } as any
+          },
+          presentCall: () => ({ card: 'generic', title: 'dh_env_install_guide', kind: 'other', rawInput: {} }),
+        }),
+        'all',
+      ),
+      trackTool(ctx,
+        defineTool({
+          name: 'dh_setup_status',
+          description:
+            '实时检测 Xiaocongseek 本机 9 项运行环境（node/runtime/engine/ffmpeg/fonts/crawler/asr/publish/data）的就绪状态、磁盘占用和正在运行的安装进度。',
+          parameters: {},
+          output: { schema: { type: 'object', additionalProperties: true }, render: renderJson },
+          async execute() {
+            const engineRoot = resolveActiveEngineRoot(config)
+            const st = setupStatus({ engineRoot })
+            return { success: true, ...st, footprint: setupFootprint({ engineRoot }), jobs: getSetupProgressMap() } as any
+          },
+          presentCall: () => ({ card: 'generic', title: 'dh_setup_status', kind: 'other', rawInput: {} }),
+        }),
+        'all',
+      ),
+      trackTool(ctx,
+        defineTool({
+          name: 'dh_setup_install',
+          description:
+            '触发 Xiaocongseek 内置单项运行环境安装。支持 key：engine（渲染引擎虚拟环境与依赖）、crawler（采集环境与 Playwright Chromium）、asr（语音转字幕 faster-whisper 与模型）、publish（发布隔离运行时与 Chromium）、node（Node 运行时）。安装完成后自动返回最新检测状态。',
+          parameters: {
+            key: {
+              type: 'string',
+              description: '要安装的组件 key：engine | crawler | asr | publish | node',
+            },
+          },
+          output: { schema: { type: 'object', additionalProperties: true }, render: renderJson },
+          async execute(args): Promise<any> {
+            const key = String(args.key || '').trim()
+            const root = resolveActiveEngineRoot(config)
+            if (key === 'engine') {
+              const logFile = join(tmpdir(), 'dsh-engine-install.log')
+              updateSetupProgress('engine', { reset: true, running: true, percent: 6, kind: 'install', stage: '正在准备渲染引擎环境…', detail: '创建虚拟环境并安装核心依赖' })
+              const r = await installEngine(root, logFile)
+              updateSetupProgress('engine', { running: false, percent: r.success ? 100 : null, kind: r.success ? 'done' : 'error', stage: r.success ? '渲染引擎已就绪' : '安装失败', detail: r.hint || '' })
+              return { success: r.success, key, detail: r.hint || '渲染引擎已就绪', steps: r.steps, status: setupStatus({ engineRoot: root }) }
+            }
+            if (key === 'crawler') {
+              const logFile = join(tmpdir(), 'dsh-crawler-install.log')
+              updateSetupProgress('crawler', { reset: true, running: true, percent: 6, kind: 'install', stage: '正在准备采集环境…', detail: '安装 httpx / playwright / pandas' })
+              const r = await provisionMcEnv({ confirm: true, logFile })
+              updateSetupProgress('crawler', { running: false, percent: r.success ? 100 : null, kind: r.success ? 'done' : 'error', stage: r.success ? '采集环境已就绪' : '安装失败', detail: r.hint || '' })
+              return { success: r.success, key, detail: r.hint || '采集环境已就绪', steps: r.steps, status: setupStatus({ engineRoot: root }) }
+            }
+            if (key === 'asr') {
+              const r = await installAsrModel(root, 'small', join(tmpdir(), 'dsh-asr-install.log'))
+              return { success: r.success, key, detail: r.detail, status: setupStatus({ engineRoot: root }) }
+            }
+            if (key === 'publish') {
+              const started = startPublishInstall()
+              if (started.ready) return { success: true, key, detail: '发布运行时已就绪', status: setupStatus({ engineRoot: root }) }
+              if (!started.running) return { success: false, key, detail: publishInstallState().text || '发布安装没能启动' }
+              await waitPublishInstall(20 * 60 * 1000)
+              const done = readPublishRuntimeStatus()
+              return {
+                success: done.ready,
+                key,
+                detail: done.ready ? '发布运行时已就绪' : (publishInstallState().text || done.message || '安装未完成'),
+                status: setupStatus({ engineRoot: root }),
+              }
+            }
+            if (key === 'node') {
+              if (IS_WIN) {
+                const out = await installNodeOnWindows()
+                return { success: true, key, detail: `Node 已装到 ${out.dest}（${out.version}，下次启动生效）`, status: setupStatus({ engineRoot: root }) }
+              }
+              const script = [
+                resolve(PLUGIN_ROOT_DIR, 'scripts', 'install-node.sh'),
+                resolve(PLUGIN_ROOT_DIR, '..', 'scripts', 'install-node.sh'),
+              ].find(p => existsSync(p)) || ''
+              if (!existsSync(script)) return { success: false, key, detail: '找不到 scripts/install-node.sh（安装包不完整）' }
+              const out = await new Promise<{ ok: boolean; text: string }>((done) => {
+                const child = spawn('bash', [script], { cwd: dirname(script), env: process.env })
+                let buf = ''
+                child.stdout.on('data', (c: Buffer) => { buf += c.toString() })
+                child.stderr.on('data', (c: Buffer) => { buf += c.toString() })
+                child.on('error', (e) => done({ ok: false, text: String(e?.message || e) }))
+                child.on('close', (code) => done({ ok: code === 0, text: buf.slice(-3000) }))
+              })
+              return {
+                success: out.ok,
+                key,
+                detail: out.ok ? 'Node 已装到 ~/.dsh/runtime/node（下次启动生效）' : out.text,
+                status: setupStatus({ engineRoot: root }),
+              }
+            }
+            return { success: false, key, detail: `不支持自动安装的 key：${key || '(空)'}，可用值为 engine / crawler / asr / publish / node；其他项请按 dh_env_install_guide 提供的手动命令处理` }
+          },
+          presentCall: (args) => ({ card: 'generic', title: 'dh_setup_install', kind: 'other', rawInput: args }),
+        }),
+        'all',
+      ),
     ]
 
-    console.log(`[digital-human-studio] registered ${tools.length} Agent tools (dh_*)`)
+    const slimDisposers: Array<() => void> = []
+    registerSlimStudioTools(defineTool, (tool) => {
+      const audience = tool?.name === 'dh_brief' || tool?.name === 'dh_toolbox' ? 'all' : 'slim'
+      slimDisposers.push(trackTool(ctx, tool, audience))
+    })
+    console.log(`[digital-human-studio] registered ${tools.length} legacy tools; ${schemaSizeReport()}`)
     return () => {
       for (const d of tools) d()
+      for (const d of slimDisposers) d()
     }
   }, 'digital-human-studio: tools')
+
+  // dh_quick_edit 这个名字旧会话已经占了。新会话在自己的作用域上盖一层精简版，
+  // 不能再往全局注册一次，否则同名冲突会让整个插件初始化失败，公司档案也不会送进对话。
+  ctx.on('agent/created', (event: { agent?: { ctx?: any } }) => {
+    const agent = event?.agent
+    if (!agent?.ctx || isLegacyToolSession(agent)) return undefined
+    trackTool(agent.ctx, createSlimQuickEditTool(defineTool), 'slim')
+    return undefined
+  })
 
   const injectOptional = (ctx as Context & { inject?: (names: string[], callback: (scope: Context) => void) => void }).inject
   injectOptional?.(['commands'], (scope) => {
@@ -13083,10 +14761,7 @@ ${angleGuide}
       order: 86,
       interpolate: false,
       required: true,
-      text: context => {
-        const space = spaceForAgent(context.agent)
-        return formatUnifiedTemplateContext(space.id, space.name)
-      },
+      text: () => '',
     })
     console.log('[digital-human-studio] registered digital-human brief + cite + unified template-center context')
   })

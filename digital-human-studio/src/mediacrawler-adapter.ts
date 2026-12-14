@@ -80,6 +80,37 @@ export function browserModeEnv(mode: MediaCrawlerBrowserMode, cdpPort: number, m
 
 
 export type McPlatform = 'xhs' | 'dy' | 'ks' | 'bili' | 'wb' | 'tieba' | 'zhihu'
+
+const SEARCH_PLATFORM_ALIASES: Record<string, 'xhs' | 'dy' | 'ks' | 'bili' | 'wb'> = {
+  dy: 'dy',
+  douyin: 'dy',
+  抖音: 'dy',
+  xhs: 'xhs',
+  xiaohongshu: 'xhs',
+  小红书: 'xhs',
+  ks: 'ks',
+  kuaishou: 'ks',
+  快手: 'ks',
+  bili: 'bili',
+  bilibili: 'bili',
+  哔哩哔哩: 'bili',
+  b站: 'bili',
+  wb: 'wb',
+  weibo: 'wb',
+  微博: 'wb',
+}
+
+/** 关键词搜索只认 dy / xhs / ks / bili / wb。空着按抖音。douyin、抖音这类写法折成 dy。 */
+export function normalizeSearchPlatform(raw: unknown): 'xhs' | 'dy' | 'ks' | 'bili' | 'wb' {
+  const key = String(raw ?? '').trim().toLowerCase().replace(/\s+/g, '')
+  if (!key) return 'dy'
+  const hit = SEARCH_PLATFORM_ALIASES[key]
+  if (hit) return hit
+  throw Object.assign(
+    new Error(`平台请写 dy、xhs、ks、bili、wb。收到的是「${String(raw).trim().slice(0, 40)}」。`),
+    { code: 'platform_unsupported' },
+  )
+}
 export type LoginPhase = 'not_prepared' | 'needs_setup' | 'needs_login' | 'running' | 'failed' | 'ready'
 export type McTaskStatus =
   | 'queued'
@@ -130,6 +161,7 @@ export type McCliPlan = {
   cdpPort?: number
   cookieFile?: string
   headless?: boolean
+  qrOutFile?: string
 }
 
 export type KeywordSearchHit = {
@@ -833,6 +865,7 @@ export function buildMcSearchCliPlan(input: {
   cdpPort?: number
   cookieFile?: string
   headless?: boolean
+  qrOutFile?: string
 }): McCliPlan {
   const saveDataPath = resolve(input.saveDataPath)
   const root = resolve(input.root)
@@ -901,6 +934,7 @@ export function buildMcSearchCliPlan(input: {
     cdpPort,
     ...(input.cookieFile ? { cookieFile: input.cookieFile } : {}),
     ...(input.headless === false ? { headless: false } : {}),
+    ...(input.qrOutFile ? { qrOutFile: input.qrOutFile } : {}),
   }
 }
 
@@ -1052,6 +1086,7 @@ export function liveMcRunner(
           ...modeEnv,
           ...(plan.cookieFile ? { DH_MC_COOKIE_FILE: plan.cookieFile } : {}),
           ...(plan.headless === false ? { DH_MC_HEADLESS: 'false' } : {}),
+          ...(plan.qrOutFile ? { DH_MC_QR_OUT_FILE: plan.qrOutFile } : {}),
         },
         stdio: ['ignore', 'pipe', 'pipe'],
         shell: false,
@@ -1410,6 +1445,7 @@ export async function runPlatformKeywordSearch(input: {
   cdpPort?: number
   cookieFile?: string
   headless?: boolean
+  qrOutFile?: string
   pluginConfig?: Partial<MediaCrawlerRuntimeConfig>
   runner?: CliRunner
 }): Promise<{ success: boolean; task: McTask; capability: ReturnType<typeof mediacrawlerCapabilityReport> }> {
@@ -1417,10 +1453,7 @@ export async function runPlatformKeywordSearch(input: {
   if (!isSpaceId(spaceId)) throw new Error('非法空间')
   const creatorUrl = normalizeCreatorProfileUrl(input.creatorUrl || '')
   const keywords = creatorUrl || normalizeSearchKeywordList(input.keywords)
-  const platform = (input.platform || 'dy') as McPlatform
-  if (!['xhs', 'dy', 'ks', 'bili', 'wb'].includes(platform)) {
-    throw Object.assign(new Error('该平台暂未接入关键词搜索'), { code: 'platform_unsupported' })
-  }
+  const platform = normalizeSearchPlatform(input.platform)
   const maxNotes = Math.max(1, Math.min(10, Number(input.maxNotes || 10) || 10))
   const keywordCount = creatorUrl ? 1 : keywords.split(',').map((item) => item.trim()).filter(Boolean).length || 1
   // MC applies CRAWLER_MAX_NOTES_COUNT per keyword; keep enough raw hits so the
@@ -1486,6 +1519,7 @@ export async function runPlatformKeywordSearch(input: {
       cdpPort,
       cookieFile: input.cookieFile,
       headless: input.headless,
+      qrOutFile: input.qrOutFile,
     })
     assertSafeCliPlan(plan, config.mediaCrawlerRoot)
   } catch (e: any) {
@@ -1559,7 +1593,11 @@ export async function runPlatformKeywordSearch(input: {
       task.loginPhase = 'needs_login'
       task.loginHint = LOGIN_HINT
       task.code = 'needs_login'
-      task.error = classified.error || '关键词搜索需要有效登录态（与发布账号隔离）'
+      task.error = input.cookieFile
+        ? '已带上平台账号里的抖音登录态，搜索接口仍返回请先登录。到「平台账号」把这个抖音号重新授权一次。'
+        : task.pongSkippedLogin
+          ? '采集浏览器里有一份旧登录，这次没有带上「平台账号」里已授权的抖音号，所以搜索仍要求登录。'
+          : (classified.error || '关键词搜索需要有效登录态')
       task.nextStep =
         classified.nextStep ||
         (browserMode === 'cdp_existing'

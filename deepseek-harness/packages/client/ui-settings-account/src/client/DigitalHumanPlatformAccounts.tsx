@@ -4,6 +4,7 @@ import { useRecordRail } from './DigitalHumanRecordRail.tsx'
 import css from './DigitalHumanPlatformAccounts.module.css'
 import { DigitalHumanDeskModal } from './DigitalHumanDeskModal.tsx'
 import { DigitalHumanAccountMonitor } from './DigitalHumanAccountMonitor.tsx'
+import { DouyinHotDataSourcesPanel } from './DouyinHotDataSourcesPanel.tsx'
 import { platformIcon } from './platform-icons.ts'
 import {
   ACCOUNT_BIND_EMPTY,
@@ -264,6 +265,12 @@ export function DigitalHumanPlatformAccounts({
     })),
   })
 
+  const [selectedHotSource, setSelectedHotSource] = useState<'' | 'dy_hot'>('')
+  const [hotQrTrigger, setHotQrTrigger] = useState<{ pluginId: 'dy_hot'; seq: number } | null>(null)
+  const HOT_SOURCES: Array<{ id: 'dy_hot'; name: string; tag: string }> = [
+    { id: 'dy_hot', name: '抖音热点宝', tag: '热点话题 / 飙升词' },
+  ]
+
   const addPlatformLabel = ctrl.platform ? accountPlatformLabel(ctrl.platform) : ''
   /** 备注示例跟着平台走：平台名自带「号」的就不再补一个。 */
   const notePlaceholder = addPlatformLabel
@@ -299,13 +306,23 @@ export function DigitalHumanPlatformAccounts({
       ) : (
         <form
           aria-label="添加平台账号"
-          onSubmit={(event) => { event.preventDefault(); void ctrl.addAccount() }}
+          onSubmit={(event) => {
+            event.preventDefault()
+            if (selectedHotSource) {
+              const target = selectedHotSource
+              setSelectedHotSource('')
+              ctrl.closeAccountModal()
+              setHotQrTrigger({ pluginId: target, seq: Date.now() })
+              return
+            }
+            void ctrl.addAccount()
+          }}
         >
           {ctrl.error ? <p className={css.error} role="alert">{ctrl.error}</p> : null}
           {ctrl.depsError ? <p className={css.error} role="alert">{ctrl.depsError}</p> : null}
           <div className={css.platformField}>
             <div className={css.platformHead}>
-              <span className={css.platformLabel}>平台</span>
+              <span className={css.platformLabel}>发布平台（用于发布作品）</span>
               <span className={css.platformMeta}>
                 {ctrl.platforms.length ? `共 ${ctrl.platforms.length} 个` : '发布插件未启用'}
               </span>
@@ -313,7 +330,7 @@ export function DigitalHumanPlatformAccounts({
             {ctrl.platforms.length ? (
               <div className={css.platformGrid} role="group" aria-label="选择平台">
                 {ctrl.platforms.map((p) => {
-                  const active = p.key === ctrl.platform
+                  const active = !selectedHotSource && p.key === ctrl.platform
                   const icon = platformIcon(p.key)
                   return (
                     <button
@@ -323,7 +340,10 @@ export function DigitalHumanPlatformAccounts({
                       data-on={active ? 'on' : undefined}
                       aria-pressed={active}
                       disabled={ctrl.busy}
-                      onClick={() => ctrl.setPlatform(p.key)}
+                      onClick={() => {
+                        setSelectedHotSource('')
+                        ctrl.setPlatform(p.key)
+                      }}
                     >
                       <span className={css.platformIcon} aria-hidden>
                         {icon
@@ -340,13 +360,69 @@ export function DigitalHumanPlatformAccounts({
               <p className={css.hint}>暂无可用平台（发布插件 publish-studio 未启用）</p>
             )}
           </div>
-          <label className={css.field}>
-            备注
-            <input maxLength={80} value={ctrl.label} disabled={ctrl.busy} onChange={(e) => ctrl.setLabel(e.target.value)} placeholder={notePlaceholder} />
-          </label>
+
+          <div className={css.platformField} style={{ marginTop: 14 }}>
+            <div className={css.platformHead}>
+              <span className={css.platformLabel} style={{ display: 'inline-flex', alignItems: 'center', gap: 8 }}>
+                <span>独立热点数据源</span>
+                <span
+                  style={{
+                    fontSize: 11,
+                    fontWeight: 600,
+                    color: '#92400e',
+                    background: '#fef3c7',
+                    border: '1px solid #fde68a',
+                    borderRadius: 999,
+                    padding: '1px 8px',
+                  }}
+                >
+                  独立 Cookie · 不与抖音账号共用
+                </span>
+              </span>
+              <span className={css.platformMeta}>共 1 个</span>
+            </div>
+            <p style={{ margin: '0 0 8px', fontSize: 12, color: '#6b7280' }}>
+              抖音指数与抖音搜索自动复用上方「抖音」账号 Cookie；仅「抖音热点宝」需单独授权。
+            </p>
+            <div className={css.platformGrid} role="group" aria-label="选择独立热点数据源" style={{ gridTemplateColumns: 'repeat(3, minmax(0, 1fr))' }}>
+              {HOT_SOURCES.map((hs) => {
+                const active = selectedHotSource === hs.id
+                const icon = platformIcon('douyin')
+                return (
+                  <button
+                    key={hs.id}
+                    type="button"
+                    className={css.platformCell}
+                    data-on={active ? 'on' : undefined}
+                    aria-pressed={active}
+                    disabled={ctrl.busy}
+                    onClick={() => setSelectedHotSource(hs.id)}
+                  >
+                    <span className={css.platformIcon} aria-hidden>
+                      {icon
+                        ? <img className={css.platformIconImg} src={icon} alt="" />
+                        : <span className={css.platformIconMono}>抖</span>}
+                      <i className={css.platformTick} />
+                    </span>
+                    <span className={css.platformName}>{hs.name}</span>
+                    <span style={{ fontSize: 11, color: '#6b7280' }}>{hs.tag}</span>
+                  </button>
+                )
+              })}
+            </div>
+          </div>
+
+          {!selectedHotSource && (
+            <label className={css.field}>
+              备注
+              <input maxLength={80} value={ctrl.label} disabled={ctrl.busy} onChange={(e) => ctrl.setLabel(e.target.value)} placeholder={notePlaceholder} />
+            </label>
+          )}
           <div className={css.actions}>
-            <button type="submit" className={primaryClassName} disabled={ctrl.busy || !ctrl.platform}>添加</button>
-            <button type="button" className={ghostClassName} disabled={ctrl.busy} onClick={ctrl.closeAccountModal}>取消</button>
+            <button type="submit" className={primaryClassName} disabled={ctrl.busy || (!selectedHotSource && !ctrl.platform)}>
+              {selectedHotSource ? '去扫码授权' : '添加'}
+            </button>
+            <button type="button" className={ghostClassName} disabled={ctrl.busy} onClick={() => { setSelectedHotSource(''); ctrl.closeAccountModal() }}>取消</button>
           </div>
         </form>
       )}
@@ -582,6 +658,12 @@ export function DigitalHumanPlatformAccounts({
           })}
         </ul>
       )}
+      <DouyinHotDataSourcesPanel
+        spaceId={spaceId}
+        primaryClassName={primaryClassName}
+        ghostClassName={ghostClassName}
+        triggerQr={hotQrTrigger}
+      />
       {modal}
         {confirmModal}
       <p className={css.disclaimer}>登录只在这台电脑，不会拿去发帖。</p>

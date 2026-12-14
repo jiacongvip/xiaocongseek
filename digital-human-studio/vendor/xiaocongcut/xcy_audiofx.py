@@ -50,6 +50,23 @@ VOICE_CHAINS = {
         'equalizer=f=3000:t=q:w=1.2:g=3.5,'
         'acompressor=threshold=0.25:ratio=3:attack=10:release=190:makeup=1.2'
     ),
+    # broadcast：播音腔/商业权威感。干净低切 + 胸腔厚度(180Hz) + 清晰度(3.2kHz) + 稳态压限
+    'broadcast': (
+        'afftdn=nr=12:nf=-35,'
+        'highpass=f=85,'
+        'deesser,'
+        'equalizer=f=180:t=q:w=1.0:g=1.8,'
+        'equalizer=f=3200:t=q:w=1.1:g=3.5,'
+        'acompressor=threshold=0.24:ratio=3.0:attack=8:release=180:makeup=1.2'
+    ),
+    # warm：温暖叙事/陪伴感。轻降噪 + 220Hz 暖声 + 柔和中高频 + 舒缓压缩
+    'warm': (
+        'afftdn=nr=10:nf=-36,'
+        'highpass=f=75,'
+        'equalizer=f=220:t=q:w=1.0:g=2.5,'
+        'equalizer=f=2800:t=q:w=1.2:g=1.6,'
+        'acompressor=threshold=0.30:ratio=2.2:attack=15:release=250:makeup=1.1'
+    ),
 }
 
 

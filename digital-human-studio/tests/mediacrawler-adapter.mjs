@@ -20,6 +20,11 @@ assert.equal(cap.fakeOnlyViaTestInjection, true)
 assert.ok(cap.configured === true || cap.loginPhase === 'needs_setup')
 
 // URL rules
+assert.equal(m.normalizeSearchPlatform('douyin'), 'dy')
+assert.equal(m.normalizeSearchPlatform('抖音'), 'dy')
+assert.equal(m.normalizeSearchPlatform(''), 'dy')
+assert.equal(m.normalizeSearchPlatform('小红书'), 'xhs')
+assert.throws(() => m.normalizeSearchPlatform('视频号'), /平台请写 dy/)
 assert.equal(m.parsePlatformMediaLink('https://www.douyin.com/video/1').platform, 'dy')
 assert.equal(m.parsePlatformMediaLink('https://www.zhihu.com/question/1').mediaDownloadSupported, false)
 assert.throws(() => m.parsePlatformMediaLink('http://127.0.0.1/x'), /内网/)

@@ -18,7 +18,10 @@ import { DigitalHumanPublishTaskCenter } from './DigitalHumanPublishTaskCenter.t
 import { DigitalHumanVideoDownload } from './DigitalHumanVideoDownload.tsx'
 import { DigitalHumanIndustryHotboard, type WatchCreatorPayload } from './DigitalHumanIndustryHotboard.tsx'
 import { DigitalHumanCreatorWatchlist } from './DigitalHumanCreatorWatchlist.tsx'
+import { DigitalHumanDouyinHotCenter } from './DigitalHumanDouyinHotCenter.tsx'
 import { DigitalHumanTemplateCenter } from './DigitalHumanTemplateCenter.tsx'
+import { DigitalHumanQuickBuild } from './DigitalHumanQuickBuild.tsx'
+import { DigitalHumanPublicAssets } from './DigitalHumanPublicAssets.tsx'
 import { DigitalHumanCodeAnimStudio } from './DigitalHumanCodeAnimStudio.tsx'
 import { DigitalHumanImageStudio } from './DigitalHumanImageStudio.tsx'
 import { DigitalHumanRetroReview } from './DigitalHumanRetroReview.tsx'
@@ -383,7 +386,7 @@ function briefFilled(brief?: ClientBrief): boolean {
   return Object.values(normalizeBrief(brief)).some(value => value.trim() !== '')
 }
 
-type AppPage = 'home' | 'companies' | 'create' | 'works' | 'materials' | 'ip-assets' | 'calendar' | 'publish-packs' | 'video-download' | 'industry-hotboard' | 'creator-watchlist' | 'templates' | 'platform-accounts' | 'work-copy' | 'retro-review'
+type AppPage = 'home' | 'companies' | 'create' | 'works' | 'materials' | 'ip-assets' | 'calendar' | 'publish-packs' | 'video-download' | 'industry-hotboard' | 'creator-watchlist' | 'douyin-hot-center' | 'templates' | 'quick-build' | 'public-assets' | 'platform-accounts' | 'work-copy' | 'retro-review'
 
 const COMPANY_ACTIONS = [
   { id: 'archive', label: '档案' },
@@ -1069,7 +1072,7 @@ function cloneResultID(kind: string, data: Record<string, unknown> | undefined):
 type SendToChat = (payload: { task_id: string; text?: string; cover_url?: string; avatar_name?: string }) => void
 
 /** Digital human workbench: create a XiaocongAPI task, poll it, preview the output. */
-export function DigitalHumanPanel({ sendToChat, askAi }: { sendToChat?: SendToChat; askAi?: (prompt: string, opts?: { spaceId?: string }) => Promise<unknown> } = {}) {
+export function DigitalHumanPanel({ sendToChat, askAi, onOpenSettings }: { sendToChat?: SendToChat; askAi?: (prompt: string, opts?: { spaceId?: string }) => Promise<unknown>; onOpenSettings?: () => void } = {}) {
   const [gateway, setGateway] = useState<GatewayStatus | null>(null)
   const [kind, setKind] = useState<string>('xdh-avatar-video')
   const [modelCode, setModelCode] = useState('VPro')
@@ -1173,8 +1176,172 @@ export function DigitalHumanPanel({ sendToChat, askAi }: { sendToChat?: SendToCh
   const [restyleSlotTarget, setRestyleSlotTarget] = useState<'scene' | 'outfit' | ''>('')
   const [spaceBusy, setSpaceBusy] = useState(false)
   const [spaceError, setSpaceError] = useState('')
-  const [appPage, setAppPage] = useState<AppPage>('home')
+  const [appPage, setAppPage] = useState<AppPage>(() => {
+    try {
+      if (sessionStorage.getItem('xcOpenQuickBuild') === '1') {
+        sessionStorage.removeItem('xcOpenQuickBuild')
+        return 'quick-build'
+      }
+    } catch {}
+    return 'home'
+  })
+  const [quickBuildPrefillTopic, setQuickBuildPrefillTopic] = useState<string>('')
+  const [homeTopicInput, setHomeTopicInput] = useState<string>('')
+  const homeTopicInputRef = useRef<HTMLInputElement | null>(null)
+  const [homeRecentScope, setHomeRecentScope] = useState<'current' | 'all'>('current')
+  const [homeTemplates, setHomeTemplates] = useState<Array<{
+    id: string
+    displayNo?: string
+    name: string
+    subtitle?: string
+    tier?: string
+    bgGradient?: string
+    accent?: string
+    coverImageUrl?: string
+    engineTheme?: string
+    useCount?: number
+    layoutCount?: number
+  }>>([])
+  const [homeHotTopics, setHomeHotTopics] = useState<Array<{
+    id: string
+    title: string
+    meta?: string
+    tag?: string
+  }>>([])
+  const [qbResumeRunId, setQbResumeRunId] = useState<string>('')
+  const [qbTaskDrawerOpen, setQbTaskDrawerOpen] = useState<boolean>(false)
+  const [qbBgRuns, setQbBgRuns] = useState<Array<{
+    id: string
+    spaceId: string
+    companyName?: string
+    runMode?: 'template' | 'chat'
+    wizardStep?: number
+    status: string
+    currentStep: number
+    topicInput?: string
+    topicResult?: { title?: string }
+    directorPlan?: { avatarName?: string; route?: string; templateName?: string }
+    renderResult?: { progress?: number; subStep?: string }
+    chatTask?: {
+      formatLabel?: string
+      idea?: string
+      avatarName?: string
+      stageText?: string
+      progress?: number
+      launchedAt?: number
+    }
+    updatedAt?: number
+    createdAt?: number
+  }>>([])
   const [packHistoryId, setPackHistoryId] = useState('')
+
+  const loadQbBgRuns = useCallback(async (targetSpace?: string) => {
+    const sid = String(targetSpace || spaceIdRef.current || '').trim()
+    if (!sid) return
+    try {
+      const res = await fetch(`/digital-human-studio/quick-build/runs?space=${encodeURIComponent(sid)}`, { cache: 'no-store' })
+      const data = await res.json().catch(() => null)
+      if (res.ok && data?.success && Array.isArray(data.runs)) {
+        setQbBgRuns(data.runs.slice(0, 12))
+      }
+    } catch {
+      // ignore background poll errors
+    }
+  }, [])
+
+  const qbRunningRuns = useMemo(() => qbBgRuns.filter((r) => r.status === 'running'), [qbBgRuns])
+
+  useEffect(() => {
+    void loadQbBgRuns(spaceId)
+    const intervalMs = qbRunningRuns.length > 0 ? 3000 : 12000
+    const timer = window.setInterval(() => { void loadQbBgRuns(spaceId) }, intervalMs)
+    return () => window.clearInterval(timer)
+  }, [spaceId, qbRunningRuns.length, loadQbBgRuns])
+
+  useEffect(() => {
+    if (appPage !== 'home') return
+    let cancelled = false
+    const targetSpace = spaceId
+    void (async () => {
+      try {
+        const params = new URLSearchParams({ kind: 'koubo', page: '1', pageSize: '3', sort: 'featured' })
+        if (targetSpace) params.set('space', targetSpace)
+        const res = await fetch(`/digital-human-studio/edit-templates?${params.toString()}`, { credentials: 'same-origin' })
+        const data = await res.json().catch(() => null)
+        if (!cancelled && res.ok && data?.success !== false && Array.isArray(data?.items) && data.items.length > 0) {
+          setHomeTemplates(data.items.slice(0, 3))
+        }
+      } catch {
+        // ignore template preview fetch failure
+      }
+    })()
+    void (async () => {
+      try {
+        const [boardRes, topicsRes] = await Promise.all([
+          fetch(`/digital-human-studio/industry-hotboard?space=${encodeURIComponent(targetSpace)}&platform=dy`, { credentials: 'same-origin' }).catch(() => null),
+          fetch(`/digital-human-studio/industry-topics?space=${encodeURIComponent(targetSpace)}`, { credentials: 'same-origin' }).catch(() => null),
+        ])
+        if (cancelled) return
+        const items: Array<{ id: string; title: string; meta?: string; tag?: string }> = []
+        if (boardRes && boardRes.ok) {
+          const boardData = await boardRes.json().catch(() => null)
+          const hits = Array.isArray(boardData?.board?.hits) ? boardData.board.hits : []
+          for (const hit of hits.slice(0, 4)) {
+            const title = String(hit?.title || '').trim()
+            if (!title) continue
+            const stat = [hit?.likedCount ? `赞 ${hit.likedCount}` : '', hit?.commentCount ? `评 ${hit.commentCount}` : ''].filter(Boolean).join(' · ')
+            items.push({
+              id: `hit-${hit?.rank || items.length}-${title.slice(0, 12)}`,
+              title,
+              meta: stat || (hit?.nickname ? `作者 ${hit.nickname}` : '抖音行业高互动样本'),
+              tag: '热点',
+            })
+          }
+        }
+        if (items.length < 4 && topicsRes && topicsRes.ok) {
+          const topicsData = await topicsRes.json().catch(() => null)
+          const dirs = Array.isArray(topicsData?.plan?.directions) ? topicsData.plan.directions : []
+          for (const dir of dirs) {
+            if (items.length >= 4) break
+            const title = String(dir?.title || '').trim()
+            if (!title || items.some(x => x.title === title)) continue
+            items.push({
+              id: `dir-${dir?.id || items.length}`,
+              title,
+              meta: String(dir?.angle || 'AI 按公司档案拆解选题').trim(),
+              tag: '选题',
+            })
+          }
+        }
+        if (!cancelled) setHomeHotTopics(items)
+      } catch {
+        // ignore hot topic fetch failure
+      }
+    })()
+    return () => { cancelled = true }
+  }, [appPage, spaceId])
+
+  const openQbTaskFromRail = useCallback((runId: string) => {
+    setQbTaskDrawerOpen(false)
+    setQbResumeRunId(runId)
+    setAppPage('quick-build')
+    setCompanyOpen(false)
+    setSpaceMenu('closed')
+    setWorkspace('create')
+  }, [])
+
+  useEffect(() => {
+    const onOpenQuickBuild = () => {
+      try { sessionStorage.removeItem('xcOpenQuickBuild') } catch {}
+      setQbTaskDrawerOpen(false)
+      setAppPage('quick-build')
+      setCompanyOpen(false)
+      setSpaceMenu('closed')
+      setWorkspace('create')
+    }
+    window.addEventListener('xiaocong:open-quick-build', onOpenQuickBuild)
+    return () => window.removeEventListener('xiaocong:open-quick-build', onOpenQuickBuild)
+  }, [])
   const [companyOpen, setCompanyOpen] = useState(false)
   const [titlePickOpen, setTitlePickOpen] = useState(false)
   const titlePickRef = useRef<HTMLDivElement | null>(null)
@@ -3858,10 +4025,10 @@ export function DigitalHumanPanel({ sendToChat, askAi }: { sendToChat?: SendToCh
   /** Company 5-entry shortcuts now live in the middle desk head, not a fourth column. */
   const withCompanyRail = (_id: string, _active: CompanyActionId | '' = '', main: ReactNode) => main
 
-  /** 「选题」一个入口带两个视角：行业热榜看平台，盯盘看对标博主。 */
-  const renderTopicTabs = (active: 'industry-hotboard' | 'creator-watchlist') => (
+  /** 「选题」一个入口带三个视角：行业热榜、对标盯盘、热点中心（抖音热点中心 AI 调研）。 */
+  const renderTopicTabs = (active: 'industry-hotboard' | 'creator-watchlist' | 'douyin-hot-center') => (
     <div className={css.topicTabs} role="tablist" aria-label="选题视角">
-      {([['industry-hotboard', '行业热榜'], ['creator-watchlist', '对标盯盘']] as const).map(([id, label]) => (
+      {([['industry-hotboard', '行业热榜'], ['creator-watchlist', '对标盯盘'], ['douyin-hot-center', '热点中心']] as const).map(([id, label]) => (
         <button
           key={id}
           type="button"
@@ -4065,7 +4232,157 @@ export function DigitalHumanPanel({ sendToChat, askAi }: { sendToChat?: SendToCh
             <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><rect x="3" y="3" width="7" height="7" rx="1.5" /><rect x="14" y="3" width="7" height="7" rx="1.5" /><rect x="3" y="14" width="7" height="7" rx="1.5" /><path d="M17.5 14v7M14 17.5h7" /></svg>
             模板
           </button>
+          <button
+            type="button"
+            className={isSideNavOn(appPage, 'quick-build') ? `${css.sideNavItem} ${css.sideNavItemOn}` : css.sideNavItem}
+            onClick={() => { setAppPage('quick-build'); setCompanyOpen(false); setSpaceMenu('closed'); setWorkspace('create') }}
+          >
+            <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="M13 2L4 14h7l-1 8 9-12h-7l1-8z" /></svg>
+            快速构建
+          </button>
+          <button
+            type="button"
+            className={isSideNavOn(appPage, 'public-assets') ? `${css.sideNavItem} ${css.sideNavItemOn}` : css.sideNavItem}
+            onClick={() => { setAppPage('public-assets'); setCompanyOpen(false); setSpaceMenu('closed'); setWorkspace('create') }}
+          >
+            <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V7z" /><path d="M9 14l2-2 2 2 3-3" /></svg>
+            公共素材库
+          </button>
+
+          {/* 底部常驻任务栏入口：实时查看挂起与后台生成任务 */}
+          <div className={css.sideNavTaskFooter}>
+            <button
+              type="button"
+              className={`${css.sideNavItem} ${css.sideNavTaskBtn} ${qbTaskDrawerOpen ? css.sideNavItemOn : ''} ${qbRunningRuns.length > 0 ? css.sideNavTaskBtnRunning : ''}`}
+              title="查看后台生成中的任务，随时点开回来"
+              onClick={() => {
+                setQbTaskDrawerOpen((v) => {
+                  const next = !v
+                  if (next) void loadQbBgRuns(spaceId)
+                  return next
+                })
+              }}
+            >
+              <span className={css.sideNavTaskIconWrap}>
+                <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="3" /><path d="M7 9h10M7 13h6M7 17h4" /></svg>
+                {qbRunningRuns.length > 0 && <span className={css.sideNavTaskPulse} />}
+              </span>
+              <span>任务栏</span>
+              {qbRunningRuns.length > 0 && (
+                <span className={css.sideNavTaskPctBadge}>
+                  {qbRunningRuns.length === 1
+                    ? `${Math.min(99, Math.max(0, Math.round(Number(qbRunningRuns[0]?.renderResult?.progress || 0))))}%`
+                    : `${qbRunningRuns.length} 运行`}
+                </span>
+              )}
+            </button>
+            <button
+              type="button"
+              className={`${css.sideNavItem} ${css.sideNavTaskBtn}`}
+              title="模型分配、免费素材源、剪辑引擎与环境检测"
+              onClick={() => {
+                setQbTaskDrawerOpen(false)
+                if (onOpenSettings) onOpenSettings()
+                else window.dispatchEvent(new CustomEvent('xiaocong:open-setup'))
+              }}
+            >
+              <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="3" /><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09a1.65 1.65 0 0 0-1-1.51 1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09a1.65 1.65 0 0 0 1.51-1 1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33h.01a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51h.01a1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82v.01a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z" /></svg>
+              <span>设置</span>
+            </button>
+          </div>
         </nav>
+
+        {qbTaskDrawerOpen && (
+          <div className={css.qbTaskBackdrop} onClick={() => setQbTaskDrawerOpen(false)}>
+            <aside className={css.qbTaskDrawer} onClick={(e) => e.stopPropagation()} aria-label="后台任务栏">
+              <div className={css.qbTaskDrawerHead}>
+                <div>
+                  <div className={css.qbTaskDrawerTitle}>后台任务栏</div>
+                  <div className={css.qbTaskDrawerSub}>
+                    {qbRunningRuns.length > 0
+                      ? `${qbRunningRuns.length} 个任务正在后台生成，点击随时回到进度页`
+                      : '任务在后台持续运行，切走页面不会中断'}
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  className={css.qbTaskCloseBtn}
+                  onClick={() => setQbTaskDrawerOpen(false)}
+                  aria-label="关闭任务栏"
+                >
+                  ×
+                </button>
+              </div>
+
+              <div className={css.qbTaskList}>
+                {qbBgRuns.length === 0 ? (
+                  <div className={css.qbTaskEmpty}>暂无快速构建任务记录</div>
+                ) : (
+                  [...qbBgRuns]
+                    .sort((a, b) => {
+                      const rank = (s: string) => (s === 'running' ? 0 : s === 'awaiting_review' ? 1 : s === 'failed' ? 2 : 3)
+                      const diff = rank(a.status) - rank(b.status)
+                      if (diff !== 0) return diff
+                      return Number(b.updatedAt || b.createdAt || 0) - Number(a.updatedAt || a.createdAt || 0)
+                    })
+                    .map((item) => {
+                      const isChat = item.runMode === 'chat'
+                      const isRunning = item.status === 'running'
+                      const isDone = item.status === 'completed' || (!isChat && item.status === 'awaiting_review' && item.currentStep >= 6)
+                      const isFailed = item.status === 'failed'
+                      const isDraft = !isRunning && !isDone && !isFailed && (!isChat ? Boolean(item.wizardStep && item.wizardStep < 6) : !item.chatTask?.launchedAt)
+                      const pct = isDone ? 100 : Math.min(99, Math.max(0, Math.round(Number(item.chatTask?.progress ?? item.renderResult?.progress ?? 0))))
+                      const title = String(
+                        item.chatTask?.idea
+                        || item.topicResult?.title
+                        || item.topicInput
+                        || (isChat ? `${item.companyName || '当前公司'} · AI 对话任务` : `${item.companyName || '当前公司'} · 视频任务`),
+                      ).trim()
+                      const sub = isRunning
+                        ? (item.chatTask?.stageText || item.renderResult?.subStep || (isChat ? '主 AI 正在对话创作中…' : '正在后台生成视频…'))
+                        : isDone
+                          ? (isChat ? 'AI 创作已完成，点击查看记录与成片' : '成片已就绪，点击预览与入库')
+                          : isFailed
+                            ? '执行异常，点击查看详情'
+                            : isDraft
+                              ? (item.chatTask?.stageText || item.renderResult?.subStep || `草稿 · 第 ${item.wizardStep || 2} 步，点击继续`)
+                              : '等待确认下一步'
+                      const modePrefix = isChat ? 'AI 对话' : '模板'
+                      const avatarOrFmt = isChat
+                        ? (item.chatTask?.formatLabel || item.chatTask?.avatarName || '')
+                        : (item.directorPlan?.avatarName || '')
+                      return (
+                        <button
+                          key={item.id}
+                          type="button"
+                          className={`${css.qbTaskCard} ${isRunning ? css.qbTaskCardRunning : ''}`}
+                          onClick={() => openQbTaskFromRail(item.id)}
+                        >
+                          <div className={css.qbTaskCardTop}>
+                            <span className={css.qbTaskCardTitle} title={title}>[{modePrefix}] {title}</span>
+                            <span
+                              className={`${css.qbTaskStatusPill} ${isRunning ? css.qbTaskStatusRunning : isDone ? css.qbTaskStatusDone : isFailed ? css.qbTaskStatusFailed : css.qbTaskStatusWait}`}
+                            >
+                              {isRunning ? (isChat ? `AI 创作中 ${pct}%` : `生成中 ${pct}%`) : isDone ? '已完成' : isFailed ? '失败' : isDraft ? `第 ${item.wizardStep || 2} 步` : '待处理'}
+                            </span>
+                          </div>
+                          <div className={css.qbTaskCardMeta}>
+                            {avatarOrFmt ? `${avatarOrFmt} · ` : ''}
+                            {sub}
+                          </div>
+                          {isRunning && (
+                            <div className={css.qbTaskBarTrack}>
+                              <div className={css.qbTaskBarFill} style={{ width: `${Math.max(4, pct)}%` }} />
+                            </div>
+                          )}
+                        </button>
+                      )
+                    })
+                )}
+              </div>
+            </aside>
+          </div>
+        )}
         <div className={css.appMain}>
           {workspace === 'detail' ? (
             <div className={css.detailDesk}>
@@ -4164,180 +4481,465 @@ export function DigitalHumanPanel({ sendToChat, askAi }: { sendToChat?: SendToCh
         </div>
             </div>
           ) : appPage === 'home' ? (
-            <div className={`${css.desk} ${css.homeDesk}`}>
-              <div className={css.deskInner}>
-                <div className={css.homeHero}>
-                  <div className={css.homeHeroText}>
-                    <span className={css.homeEyebrow}>
-                      <i />
-                      {homeTodayLabel()}
-                    </span>
-                    <h1>主页</h1>
-                    <p>今天先补档案或做一条。当前：{currentSpace?.name || '未选择公司'}</p>
-                  </div>
-                  <div className={css.deskActions}>
-                    <button type="button" className={css.deskGhost} onClick={() => { setAppPage('companies'); setCompanyOpen(false) }}>全部公司</button>
-                    <button type="button" className={css.deskPrimary} onClick={continueCurrentCompany}>
-                      <Glyph name="spark" size={15} />
-                      继续：{shortCompanyLabel(currentSpace?.name || '')}
-                    </button>
-                  </div>
-                </div>
-                <div className={css.dashGrid}>
-                  <button
-                    type="button"
-                    className={css.dashCard}
-                    onClick={() => document.querySelector('#home-recent-section')?.scrollIntoView({ behavior: 'smooth', block: 'start' })}
-                  >
-                    <span className={css.dashIcon}><Glyph name="video" size={19} /></span>
-                    <span className={css.dashBody}>
-                      <span className={css.dashValue}>{monthCount}<em>条</em></span>
-                      <span className={css.dashLabel}>本月成片</span>
-                    </span>
-                    <span className={css.dashGo} aria-hidden><Glyph name="back" size={15} /></span>
-                  </button>
-                  <button
-                    type="button"
-                    className={css.dashCard}
-                    data-tone="warn"
-                    onClick={() => document.querySelector('#home-missing-section')?.scrollIntoView({ behavior: 'smooth', block: 'start' })}
-                  >
-                    <span className={css.dashIcon}><Glyph name="clock" size={19} /></span>
-                    <span className={css.dashBody}>
-                      <span className={css.dashValue}>{missingCompanies.length}<em>项</em></span>
-                      <span className={css.dashLabel}>待办</span>
-                    </span>
-                    <span className={css.dashGo} aria-hidden><Glyph name="back" size={15} /></span>
-                  </button>
-                </div>
-                <div className={css.dashSplit}>
-                  <section id="home-missing-section" className={css.dashPanel}>
-                    <header className={css.dashPanelHead}>
-                      <h2>待补档案</h2>
-                      <span className={css.dashCount} data-tone={missingCompanies.length ? undefined : 'muted'}>{missingCompanies.length}</span>
-                      <button type="button" className={css.dashMore} onClick={() => { setAppPage('companies'); setCompanyOpen(false) }}>全部公司</button>
-                    </header>
-                    {missingCompanies.length === 0 ? (
-                      <div className={css.homeEmpty}>
-                        <span className={css.homeEmptyIcon} aria-hidden>
-                          <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round"><path d="M4 12.5l5 5L20 6.5" /></svg>
-                        </span>
-                        <b>这几家公司的档案都填过了</b>
-                        <small>档案齐了，挑一家就能直接开做</small>
-                      </div>
-                    ) : (
-                      <div className={css.missingList}>
-                        {missingCompanies.slice(0, 6).map(row => (
-                          <button key={row.space.id} type="button" onClick={() => void openCompanyArchive(row.space.id)}>
-                            <b>{row.space.name}</b>
-                            <small>还没对外身份和卖点，点进去补</small>
+            (() => {
+              const currentSpaceStat = spaceStats.find(row => row.space.id === spaceId) || spaceStats[0]
+              const currentBriefReady = briefFilled(currentSpace?.brief)
+              const avatarCount = resources.avatars.length
+              const voiceCount = resources.voices.length
+              const assetsReady = avatarCount > 0 && voiceCount > 0
+              const activeQbRuns = qbBgRuns
+                .filter(r => r.status === 'running' || r.status === 'awaiting_review' || r.status === 'failed')
+                .slice(0, 3)
+              const currentMonthCount = currentSpaceStat?.monthCount || 0
+              const displayMonthCount = homeRecentScope === 'current' ? currentMonthCount : monthCount
+              const displayedRecent = homeRecentScope === 'current'
+                ? recent.slice(0, 8).map(item => ({ ...item, spaceId, spaceName: currentSpace?.name || '默认' }))
+                : recentAcross
+              const fallbackTemplates = [
+                {
+                  id: 'serif_behind',
+                  displayNo: '01',
+                  name: '人后大字 · 烫金',
+                  subtitle: '人物抠像挡住背景大字 + 烫金关键词',
+                  tier: '精致',
+                  bgGradient: 'linear-gradient(145deg, #1b1815 0%, #3a2b1c 58%, #121110 100%)',
+                  accent: '#f5c76b',
+                  layoutCount: 1,
+                  useCount: 0,
+                },
+                {
+                  id: 'collage_vlog',
+                  displayNo: '02',
+                  name: '画中画 6 版式',
+                  subtitle: '口播自动穿插 B-roll、卡片与贴纸',
+                  tier: '精致',
+                  bgGradient: 'linear-gradient(145deg, #161822 0%, #2b3048 58%, #101218 100%)',
+                  accent: '#818cf8',
+                  layoutCount: 6,
+                  useCount: 0,
+                },
+                {
+                  id: 'jiaopian_cyan',
+                  displayNo: '03',
+                  name: '胶片青 · 专业感',
+                  subtitle: '兰亭黑大字幕 + 电影胶片调色',
+                  tier: '简易',
+                  bgGradient: 'linear-gradient(145deg, #0f1f24 0%, #1d3c45 58%, #0a1417 100%)',
+                  accent: '#38bdf8',
+                  layoutCount: 3,
+                  useCount: 0,
+                },
+              ]
+              const displayTemplates = homeTemplates.length > 0 ? homeTemplates : fallbackTemplates
+              const briefKeywords = String(currentSpace?.brief?.keywords || '')
+                .split(/[,，、\n]+/)
+                .map(s => s.trim())
+                .filter(Boolean)
+              const fallbackTopics = [
+                ...(briefKeywords.slice(0, 2).map((kw, i) => ({
+                  id: `kw-${i}`,
+                  title: `围绕「${kw}」讲清老板最容易踩的 3 个坑`,
+                  meta: '基于当前公司档案关键词推荐',
+                  tag: '推荐',
+                }))),
+                { id: 'fb-1', title: '同样花 1 万块，为什么别人能拿结果你却踩坑？', meta: '痛点对比型 · 高完播开场结构', tag: '范例' },
+                { id: 'fb-2', title: '行内人不愿直说的真实成本账，今天一次算明白', meta: '算账揭秘型 · 强信任转化口播', tag: '范例' },
+                { id: 'fb-3', title: '新手第一次选方案，盯紧这 3 件事少走半年弯路', meta: '避坑清单型 · 适合评论区留资', tag: '范例' },
+              ].slice(0, 4)
+              const displayTopics = homeHotTopics.length > 0 ? homeHotTopics : fallbackTopics
+              const launchQuickBuildFromHome = (topic?: string) => {
+                const val = String(topic ?? homeTopicInput).trim()
+                if (val) setQuickBuildPrefillTopic(val)
+                setHomeTopicInput('')
+                setAppPage('quick-build')
+                setCompanyOpen(false)
+                setSpaceMenu('closed')
+                setWorkspace('create')
+              }
+              const needsNudge = !currentBriefReady || !assetsReady || (currentSpaceStat && currentSpaceStat.monthCount === 0)
+              return (
+                <div className={`${css.desk} ${css.homeDesk}`}>
+                  <div className={css.deskInner}>
+                    {/* 1. 顶部极速开工区 */}
+                    <section className={css.homeLaunchCard} aria-label="极速开工台">
+                      <div className={css.homeLaunchTop}>
+                        <div className={css.homeLaunchIdentity}>
+                          <label className={css.homeCompanySwitch}>
+                            <span className={css.homeCompanyDot} aria-hidden>{companyInitial(currentSpace?.name || '默')}</span>
+                            <select
+                              aria-label="切换当前公司"
+                              value={spaceId}
+                              disabled={spaceBusy}
+                              onChange={event => {
+                                const nextId = event.target.value
+                                if (nextId && nextId !== spaceId) void selectCompany(nextId).catch(() => {})
+                              }}
+                            >
+                              {spaces.map(item => (
+                                <option key={item.id} value={item.id}>{item.name}</option>
+                              ))}
+                            </select>
+                          </label>
+                          <button
+                            type="button"
+                            className={css.homeReadyPill}
+                            data-tone={currentBriefReady ? 'ok' : 'warn'}
+                            onClick={() => void openCompanyArchive(spaceId)}
+                            title="点击查看或编辑公司档案"
+                          >
+                            <i />
+                            {currentBriefReady ? '档案已就绪' : '待补档案'}
                           </button>
-                        ))}
-                      </div>
-                    )}
-                  </section>
-                  <section className={css.dashPanel}>
-                    <header className={css.dashPanelHead}>
-                      <h2>本月还没成片</h2>
-                      <span className={css.dashCount} data-tone={firstVideoCompanies.length ? undefined : 'muted'}>{firstVideoCompanies.length}</span>
-                    </header>
-                    {firstVideoCompanies.length === 0 ? (
-                      <div className={css.homeEmpty}>
-                        <span className={css.homeEmptyIcon} data-tone="purple" aria-hidden><Glyph name="video" size={17} /></span>
-                        <b>{firstVideoEmptyMessage(spaceStats.some(row => !row.filled))}</b>
-                        {missingCompanies[0] ? (
-                          <button type="button" className={css.homeEmptyAction} onClick={() => void openCompanyArchive(missingCompanies[0].space.id)}>
-                            去补公司档案
+                          <button
+                            type="button"
+                            className={css.homeReadyPill}
+                            data-tone={assetsReady ? 'ok' : 'warn'}
+                            onClick={() => void openCompanyAssets(spaceId)}
+                            title="点击管理数字人形象与克隆音色"
+                          >
+                            <i />
+                            {avatarCount} 个形象 · {voiceCount} 个音色
                           </button>
-                        ) : currentSpace ? (
-                          <button type="button" className={css.homeEmptyAction} onClick={() => void openCompanyCreate(currentSpace.id, 'xdh-avatar-video')}>
-                            做第一条视频
+                        </div>
+                        <div className={css.homeLaunchMetaRight}>
+                          <span className={css.homeTodayTag}>{homeTodayLabel()}</span>
+                          <button
+                            type="button"
+                            className={css.homeSubtleLink}
+                            onClick={() => { setAppPage('companies'); setCompanyOpen(false) }}
+                          >
+                            全部公司 ({spaces.length})
                           </button>
-                        ) : null}
+                        </div>
                       </div>
-                    ) : (
-                      <div className={css.missingList}>
-                        {firstVideoCompanies.slice(0, 6).map(row => (
-                          <button key={row.space.id} type="button" onClick={() => void openCompanyCreate(row.space.id, 'xdh-avatar-video')}>
-                            <b>{row.space.name}</b>
-                            <small>这个月还没有成片，做第一条</small>
-                          </button>
-                        ))}
-                      </div>
-                    )}
-                  </section>
-                </div>
-                <section id="home-recent-section" className={css.dashPanel}>
-                  <header className={css.dashPanelHead}>
-                    <h2>最近成片</h2>
-                    <span className={css.dashCount} data-tone={recentAcross.length ? undefined : 'muted'}>{recentAcross.length}</span>
-                  </header>
-                  {recentAcross.length === 0 ? (
-                    <div className={css.homeEmpty}>
-                      <span className={css.homeEmptyIcon} data-tone="purple" aria-hidden><Glyph name="video" size={17} /></span>
-                      <b>还没有成片</b>
-                      <small>选一家公司，开始制作你的第一条口播或代码动画视频</small>
-                      <button
-                        type="button"
-                        className={css.homeEmptyAction}
-                        onClick={() => {
-                          if (currentSpace) void openCompanyCreate(currentSpace.id, 'xdh-avatar-video')
-                          else { setAppPage('companies'); setCompanyOpen(false) }
+
+                      <form
+                        className={css.homeComposer}
+                        onSubmit={event => {
+                          event.preventDefault()
+                          launchQuickBuildFromHome(homeTopicInput)
                         }}
                       >
-                        做第一条视频
-                      </button>
-                    </div>
-                  ) : (
-                    <div className={`${css.recentList} ${css.homeRecentList}`}>
-                      {recentAcross.map(item => {
-                        const cover = item.coverUrl
-                        const media = item.mediaUrl
-                        const imageSrc = canShowImage(cover) ? cover : canShowImage(media) ? media : ''
-                        const videoSrc = !imageSrc
-                          ? (canShowVideo(cover) ? cover : canShowVideo(media) ? media : '')
-                          : ''
-                        return (
+                        <input
+                          ref={homeTopicInputRef}
+                          className={css.homeComposerInput}
+                          value={homeTopicInput}
+                          onChange={event => setHomeTopicInput(event.target.value)}
+                          placeholder="输入今天想拍的主题，或粘贴抖音 / 小红书爆款链接，直接开始做一条…"
+                          aria-label="输入主题或爆款链接"
+                        />
+                        <button type="submit" className={css.homeComposerBtn}>
+                          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="M13 2L4 14h7l-1 8 9-12h-7l1-8z" /></svg>
+                          立即构建
+                        </button>
+                      </form>
+
+                      <div className={css.homeSceneGrid}>
+                        <button
+                          type="button"
+                          className={css.homeSceneCard}
+                          onClick={() => { setAppPage('industry-hotboard'); setCompanyOpen(false); setSpaceMenu('closed'); setWorkspace('create') }}
+                        >
+                          <span className={css.homeSceneIcon} aria-hidden>🔥</span>
+                          <span className={css.homeSceneText}>
+                            <b>搜热点一键做片</b>
+                            <small>行业热榜与抖音指数找选题</small>
+                          </span>
+                        </button>
+                        <button
+                          type="button"
+                          className={css.homeSceneCard}
+                          onClick={() => { setAppPage('video-download'); setCompanyOpen(false); setSpaceMenu('closed'); setWorkspace('create') }}
+                        >
+                          <span className={css.homeSceneIcon} aria-hidden>📎</span>
+                          <span className={css.homeSceneText}>
+                            <b>扒爆款同款复刻</b>
+                            <small>贴链接采集素材或拆解仿写</small>
+                          </span>
+                        </button>
+                        <button
+                          type="button"
+                          className={css.homeSceneCard}
+                          onClick={() => void openCompanyCreate(spaceId, 'xdh-avatar-video')}
+                        >
+                          <span className={css.homeSceneIcon} aria-hidden>🎬</span>
+                          <span className={css.homeSceneText}>
+                            <b>已有文案直接出片</b>
+                            <small>选形象音色直出数字人口播</small>
+                          </span>
+                        </button>
+                        <button
+                          type="button"
+                          className={css.homeSceneCard}
+                          onClick={() => { setAppPage('templates'); setCompanyOpen(false); setSpaceMenu('closed'); setWorkspace('create') }}
+                        >
+                          <span className={css.homeSceneIcon} aria-hidden>🎨</span>
+                          <span className={css.homeSceneText}>
+                            <b>挑热门模板开拍</b>
+                            <small>人后大字、画中画与动画母版</small>
+                          </span>
+                        </button>
+                      </div>
+                    </section>
+
+                    {/* 2. 进行中 & 待继续任务条（无任务且无提醒时自动隐藏） */}
+                    {(activeQbRuns.length > 0 || needsNudge) ? (
+                      <section className={css.homeActiveStrip} aria-label="进行中与提醒">
+                        {activeQbRuns.length > 0 ? (
+                          <div className={css.homeRunList}>
+                            {activeQbRuns.map(run => {
+                              const isRunning = run.status === 'running'
+                              const isFailed = run.status === 'failed'
+                              const pct = Math.min(99, Math.max(4, Math.round(Number(run.renderResult?.progress || 0))))
+                              const title = String(run.topicResult?.title || run.topicInput || '未命名快速构建任务').trim()
+                              return (
+                                <button
+                                  key={run.id}
+                                  type="button"
+                                  className={css.homeRunRow}
+                                  data-state={isRunning ? 'running' : isFailed ? 'failed' : 'wait'}
+                                  onClick={() => openQbTaskFromRail(run.id)}
+                                >
+                                  <span className={css.homeRunDot} aria-hidden />
+                                  <span className={css.homeRunMain}>
+                                    <b>{title}</b>
+                                    <small>
+                                      {isRunning
+                                        ? (run.renderResult?.subStep || '正在后台生成视频…')
+                                        : isFailed
+                                          ? '生成异常，点击查看原因并重试'
+                                          : '已生成阶段结果，点击继续确认'}
+                                    </small>
+                                  </span>
+                                  {isRunning ? (
+                                    <span className={css.homeRunProgress}>
+                                      <span className={css.homeRunBar}><i style={{ width: `${pct}%` }} /></span>
+                                      <em>{pct}%</em>
+                                    </span>
+                                  ) : (
+                                    <span className={css.homeRunAction}>{isFailed ? '去重试' : '继续处理'} ›</span>
+                                  )}
+                                </button>
+                              )
+                            })}
+                          </div>
+                        ) : null}
+                        {needsNudge ? (
+                          <div className={css.homeNudgeBar}>
+                            <span className={css.homeNudgeText}>
+                              {!currentBriefReady
+                                ? `「${currentSpace?.name || '当前公司'}」还没填写公司档案，补齐后 AI 写口播更贴业务。`
+                                : !assetsReady
+                                  ? `当前公司还缺${avatarCount === 0 ? '数字人形象' : ''}${avatarCount === 0 && voiceCount === 0 ? '和' : ''}${voiceCount === 0 ? '克隆音色' : ''}，建好后即可一键出片。`
+                                  : `「${currentSpace?.name || '当前公司'}」本月还没有成片，输入主题马上做第一条。`}
+                            </span>
+                            <button
+                              type="button"
+                              className={css.homeNudgeBtn}
+                              onClick={() => {
+                                if (!currentBriefReady) void openCompanyArchive(spaceId)
+                                else if (!assetsReady) void openCompanyAssets(spaceId, avatarCount === 0 ? 'avatars' : 'voices')
+                                else homeTopicInputRef.current?.focus()
+                              }}
+                            >
+                              {!currentBriefReady ? '去补档案' : !assetsReady ? '去配置形象音色' : '立即开拍'}
+                            </button>
+                          </div>
+                        ) : null}
+                      </section>
+                    ) : null}
+
+                    {/* 3. 热门剪辑模板 + 近期高热选题 */}
+                    <div className={css.homeInspoGrid}>
+                      <section className={css.dashPanel}>
+                        <header className={css.dashPanelHead}>
+                          <h2>热门剪辑模板</h2>
                           <button
-                            key={`${item.spaceId}-${item.id}`}
                             type="button"
-                            onClick={() => {
-                              void (async () => {
-                                const target = item.spaceId
-                                if (target && target !== spaceIdRef.current) {
-                                  try { await postSpace({ action: 'select', id: target }) } catch { return }
-                                }
-                                openTaskDetail(item.id)
-                              })()
-                            }}
+                            className={css.dashMore}
+                            onClick={() => { setAppPage('templates'); setCompanyOpen(false); setSpaceMenu('closed') }}
                           >
-                            <span className={css.homeRecentMedia}>
-                              {imageSrc ? (
-                                <img className={css.homeRecentThumb} src={imageSrc} alt="" />
-                              ) : videoSrc ? (
-                                <video className={css.homeRecentThumb} src={videoSrc} preload="metadata" muted playsInline />
-                              ) : (
-                                <span className={css.homeRecentThumbFallback} aria-hidden>
-                                  <Glyph name="video" size={22} />
-                                </span>
-                              )}
-                              <span className={css.homeRecentStatus}>
-                                <i style={{ background: statusColor(item.status) }} />
-                                {statusLabel(item.status)}
-                              </span>
-                            </span>
-                            <span className={css.homeRecentMeta}>
-                              <b>{item.title || kindLabel(item.kind)}</b>
-                              <small>{item.spaceName} · {kindLabel(item.kind)} · {formatTime(item.at)}</small>
-                            </span>
+                            全部模板
                           </button>
-                        )
-                      })}
+                        </header>
+                        <div className={css.homeTplGrid}>
+                          {displayTemplates.map(tpl => (
+                            <button
+                              key={tpl.id}
+                              type="button"
+                              className={css.homeTplCard}
+                              onClick={() => launchQuickBuildFromHome(homeTopicInput)}
+                            >
+                              <span
+                                className={css.homeTplPoster}
+                                style={{ background: tpl.coverImageUrl ? undefined : (tpl.bgGradient || 'linear-gradient(145deg, #1b1b1f, #2d2f3a)') }}
+                              >
+                                {tpl.coverImageUrl ? <img src={tpl.coverImageUrl} alt="" /> : null}
+                                <span className={css.homeTplTier}>{tpl.tier || '精致'}</span>
+                                <span className={css.homeTplBig}>{tpl.name}</span>
+                              </span>
+                              <span className={css.homeTplMeta}>
+                                <b>{tpl.name}</b>
+                                <small>{tpl.subtitle || `${tpl.layoutCount || 1} 种镜头 · 复用 ${tpl.useCount || 0} 次`}</small>
+                              </span>
+                            </button>
+                          ))}
+                        </div>
+                      </section>
+
+                      <section className={css.dashPanel}>
+                        <header className={css.dashPanelHead}>
+                          <h2>近期高热选题</h2>
+                          <button
+                            type="button"
+                            className={css.dashMore}
+                            onClick={() => { setAppPage('industry-hotboard'); setCompanyOpen(false); setSpaceMenu('closed') }}
+                          >
+                            刷新热点
+                          </button>
+                        </header>
+                        <div className={css.homeTopicList}>
+                          {displayTopics.map((topic, idx) => (
+                            <div key={topic.id} className={css.homeTopicRow}>
+                              <span className={css.homeTopicRank} data-top={idx < 2 ? 'on' : undefined}>{idx + 1}</span>
+                              <button
+                                type="button"
+                                className={css.homeTopicMain}
+                                onClick={() => {
+                                  setHomeTopicInput(topic.title)
+                                  homeTopicInputRef.current?.focus()
+                                }}
+                              >
+                                <b title={topic.title}>{topic.title}</b>
+                                <small>{topic.meta || '点击填入上方开工框'}</small>
+                              </button>
+                              <button
+                                type="button"
+                                className={css.homeTopicUse}
+                                onClick={() => launchQuickBuildFromHome(topic.title)}
+                              >
+                                用这个
+                              </button>
+                            </div>
+                          ))}
+                        </div>
+                      </section>
                     </div>
-                  )}
-                </section>
-              </div>
-            </div>
+
+                    {/* 4. 最近成片（3:4 竖屏封面 + 快捷操作） */}
+                    <section id="home-recent-section" className={css.dashPanel}>
+                      <header className={css.dashPanelHead}>
+                        <h2>最近成片</h2>
+                        <span className={css.homeMonthBadge}>本月已产 {displayMonthCount} 条</span>
+                        <div className={css.homeSegToggle} role="tablist" aria-label="成片范围">
+                          <button
+                            type="button"
+                            role="tab"
+                            aria-selected={homeRecentScope === 'current'}
+                            className={homeRecentScope === 'current' ? `${css.homeSegBtn} ${css.homeSegBtnOn}` : css.homeSegBtn}
+                            onClick={() => setHomeRecentScope('current')}
+                          >
+                            当前公司
+                          </button>
+                          <button
+                            type="button"
+                            role="tab"
+                            aria-selected={homeRecentScope === 'all'}
+                            className={homeRecentScope === 'all' ? `${css.homeSegBtn} ${css.homeSegBtnOn}` : css.homeSegBtn}
+                            onClick={() => setHomeRecentScope('all')}
+                          >
+                            全部公司
+                          </button>
+                        </div>
+                        <button
+                          type="button"
+                          className={css.dashMore}
+                          onClick={() => void openCompanyWorks(spaceId)}
+                        >
+                          全部成片
+                        </button>
+                      </header>
+
+                      {displayedRecent.length === 0 ? (
+                        <div className={css.homeEmpty}>
+                          <span className={css.homeEmptyIcon} data-tone="purple" aria-hidden><Glyph name="video" size={17} /></span>
+                          <b>{homeRecentScope === 'current' ? `「${currentSpace?.name || '当前公司'}」还没有成片` : '还没有成片'}</b>
+                          <small>在上方输入主题或选一个热门模板，几分钟就能出第一条成片</small>
+                          <button
+                            type="button"
+                            className={css.homeEmptyAction}
+                            onClick={() => launchQuickBuildFromHome()}
+                          >
+                            去快速构建做第一条
+                          </button>
+                        </div>
+                      ) : (
+                        <div className={css.homeWorkGrid}>
+                          {displayedRecent.map(item => {
+                            const normalized = normalizeStatus(item.status)
+                            const ensureSpaceAndRun = async (fn: () => void) => {
+                              const target = item.spaceId
+                              if (target && target !== spaceIdRef.current) {
+                                try { await selectCompany(target) } catch { return }
+                              }
+                              fn()
+                            }
+                            return (
+                              <article key={`${item.spaceId}-${item.id}`} className={css.homeWorkCard}>
+                                <button
+                                  type="button"
+                                  className={css.homeWorkMedia}
+                                  onClick={() => { void ensureSpaceAndRun(() => openTaskDetail(item.id)) }}
+                                >
+                                  <WorkThumbMedia item={item} spaceId={item.spaceId || spaceId} />
+                                  <span className={css.homeWorkKind}>{kindLabel(item.kind)}</span>
+                                  {normalized && normalized !== 'SUCCESS' ? (
+                                    <span className={css.homeWorkStatus}>
+                                      <i style={{ background: statusColor(item.status) }} />
+                                      {statusLabel(item.status)}
+                                    </span>
+                                  ) : null}
+                                </button>
+                                <div className={css.homeWorkBody}>
+                                  <b title={item.title || kindLabel(item.kind)}>{item.title || kindLabel(item.kind)}</b>
+                                  <small>{item.spaceName} · {formatTime(item.at)}</small>
+                                </div>
+                                <div className={css.homeWorkActions}>
+                                  <button
+                                    type="button"
+                                    onClick={() => { void ensureSpaceAndRun(() => openTaskDetail(item.id)) }}
+                                  >
+                                    预览
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() => { void ensureSpaceAndRun(() => openWorkCopy(item)) }}
+                                  >
+                                    文案封面
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      void ensureSpaceAndRun(() => {
+                                        setPackHistoryId(item.id)
+                                        setAppPage('publish-packs')
+                                        setCompanyOpen(false)
+                                      })
+                                    }}
+                                  >
+                                    导出发布
+                                  </button>
+                                </div>
+                              </article>
+                            )
+                          })}
+                        </div>
+                      )}
+                    </section>
+                  </div>
+                </div>
+              )
+            })()
           ) : appPage === 'companies' && !companyOpen ? (
             <div className={`${css.desk} ${css.companyListDesk}`}>
               <div className={css.deskInner}>
@@ -4497,8 +5099,9 @@ export function DigitalHumanPanel({ sendToChat, askAi }: { sendToChat?: SendToCh
                     {currentSpace?.name || '默认'} · 档案
                   </small>
                   <h1>
-                    还有 <i>{Math.max(0, BRIEF_FIELDS.length - BRIEF_FIELDS.filter(field => String(briefDraft[field.key] || '').trim()).length)}</i> 个格空着，<br />
-                    填完写口播就不空话。
+                    {briefDraft.business.trim()
+                      ? <>档案</>
+                      : <>请完善你的档案。</>}
                   </h1>
                   <div className={css.archiveHeroMeta}>
                     {publishPlatforms.length
@@ -4527,7 +5130,7 @@ export function DigitalHumanPanel({ sendToChat, askAi }: { sendToChat?: SendToCh
                     })()
                   }}
                 >
-                  <p className={css.spaceBriefHint}>写文案与剪视频共用的公司底稿，全部选填；外部 AI 也可通过 MCP 直接读取。当次主推产品在对话里说，不要写进档案。</p>
+                  <p className={css.spaceBriefHint}>这里展示这家公司已经有的资料。要查公开信息，在对话框里说。当次主推产品也在对话里说，不要写进档案。</p>
                   {(['copy', 'video'] as const).map(group => (
                     <div key={group} style={{ display: 'flex', flexDirection: 'column', gap: 12, marginTop: group === 'video' ? 12 : 0 }}>
                       <div style={{ fontSize: 12, fontWeight: 600, opacity: 0.72, paddingTop: group === 'video' ? 10 : 0, borderTop: group === 'video' ? '1px solid rgba(128,128,128,0.18)' : 'none' }}>
@@ -4858,6 +5461,43 @@ export function DigitalHumanPanel({ sendToChat, askAi }: { sendToChat?: SendToCh
                 })()}
               </div>
             </div>
+          ) : appPage === 'quick-build' ? (
+            <div className={css.desk}>
+              <div className={css.deskInner}>
+                <DigitalHumanQuickBuild
+                  activeSpaceId={spaceId}
+                  prefillTopic={quickBuildPrefillTopic}
+                  onConsumePrefill={() => setQuickBuildPrefillTopic('')}
+                  resumeRunId={qbResumeRunId}
+                  onConsumeResumeRun={() => setQbResumeRunId('')}
+                  onSuspendToBackground={() => { void loadQbBgRuns(spaceId); setQbTaskDrawerOpen(true) }}
+                  onTaskUpdated={() => { void loadQbBgRuns(spaceId) }}
+                  onSelectSpace={(id) => { void selectCompany(id).catch(() => {}) }}
+                  onOpenWorks={(id) => {
+                    void selectCompany(id).catch(() => {})
+                    setAppPage('works')
+                  }}
+                  onOpenIpAssets={(id) => {
+                    void selectCompany(id).catch(() => {})
+                    setAppPage('ip-assets')
+                  }}
+                  onOpenPublicAssets={() => setAppPage('public-assets')}
+                  onOpenPlatformAccounts={(id) => {
+                    if (id) void selectCompany(id).catch(() => {})
+                    setAppPage('platform-accounts')
+                  }}
+                  onAskAi={askAi ? (prompt, targetSpaceId) => askAi(prompt, { spaceId: targetSpaceId }) : undefined}
+                />
+              </div>
+            </div>
+          ) : appPage === 'public-assets' ? (
+            <div className={css.desk}>
+              <div className={css.deskInner}>
+                <DigitalHumanPublicAssets
+                  onAskAi={askAi ? (prompt) => askAi(prompt, { spaceId }) : undefined}
+                />
+              </div>
+            </div>
           ) : appPage === 'templates' ? (
             <div className={css.desk}>
               <div className={css.deskInner}>
@@ -4875,6 +5515,64 @@ export function DigitalHumanPanel({ sendToChat, askAi }: { sendToChat?: SendToCh
                   onSelectSpace={(id) => { void selectCompany(id).catch(() => {}) }}
                   onAskAi={askAi ? (prompt) => askAi(prompt, { spaceId }) : undefined}
                 />
+              </div>
+            </div>
+          ) : appPage === 'douyin-hot-center' ? (
+            <div className={css.desk}>
+              <div className={css.deskInner}>
+                {renderCompanyDeskHead(spaceId, '', {
+                  subtitle: 'AI 按公司档案自动出词，采集抖音热点中心低粉爆款、飙升内容词与黑马账号并给出可执行解答。',
+                  extra: resolvePublishCompany(spaces, spaceId).status === 'ready'
+                    ? <button type="button" className={css.deskGhost} onClick={() => setAppPage('creator-watchlist')}>看对标盯盘</button>
+                    : null,
+                })}
+                {renderTopicTabs('douyin-hot-center')}
+                {(() => {
+                  const publishCompany = resolvePublishCompany(spaces, spaceId)
+                  if (publishCompany.status === 'empty') {
+                    return <div className={css.emptyDesk}>还没有公司。请先新建公司，再发起抖音热点中心 AI 调研。</div>
+                  }
+                  if (publishCompany.status === 'pick') {
+                    return (
+                      <section className={css.dashPanel} aria-label="选择调研公司">
+                        <h2>请先选择公司</h2>
+                        <p className={css.spaceBriefHint}>每家公司的热点调研任务记录与 AI 解答独立保存。</p>
+                        <div className={css.companyGrid}>
+                          {publishCompany.spaces.map(row => (
+                            <div key={row.id} className={css.companyCard}>
+                              <button
+                                type="button"
+                                className={css.companyCardTitle}
+                                disabled={spaceBusy}
+                                onClick={() => { void selectCompany(row.id).catch(() => {}) }}
+                              >
+                                <b>{row.name}</b>
+                                <small>进入这家公司的抖音热点中心调研台。</small>
+                              </button>
+                            </div>
+                          ))}
+                        </div>
+                      </section>
+                    )
+                  }
+                  const space = publishCompany.space
+                  return (
+                    <DigitalHumanDouyinHotCenter
+                      key={`douyin-hot-center:${space.id}`}
+                      spaceId={space.id}
+                      companyName={space.name}
+                      spaces={spaces.map(item => ({ id: item.id, name: item.name }))}
+                      onSelectSpace={(id) => { void selectCompany(id).catch(() => {}) }}
+                      onOpenWatchlist={() => setAppPage('creator-watchlist')}
+                      onOpenHotboard={() => setAppPage('industry-hotboard')}
+                      onQuickBuild={(topic) => {
+                        setQuickBuildPrefillTopic(topic)
+                        setAppPage('quick-build')
+                      }}
+                      onAskAi={askAi ? (prompt) => askAi(prompt, { spaceId: space.id }) : undefined}
+                    />
+                  )
+                })()}
               </div>
             </div>
           ) : appPage === 'creator-watchlist' ? (
@@ -5175,9 +5873,9 @@ export function DigitalHumanPanel({ sendToChat, askAi }: { sendToChat?: SendToCh
                   accept="image/*,video/*,audio/*,.mp4,.mov,.webm,.m4v,.png,.jpg,.jpeg,.webp,.gif,.mp3,.wav,.m4a"
                   hidden
                   onChange={event => {
-                    const files = event.target.files
+                    const files = Array.from(event.target.files || [])
                     event.target.value = ''
-                    if (files?.length) void uploadMaterials(materialSlotRef.current, files)
+                    if (files.length) void uploadMaterials(materialSlotRef.current, files)
                   }}
                 />
                 <div
@@ -6672,10 +7370,10 @@ export function DigitalHumanPanel({ sendToChat, askAi }: { sendToChat?: SendToCh
               accept="image/*"
               className={css.restyleFileInput}
               onChange={async event => {
-                const files = event.target.files
+                const files = Array.from(event.target.files || [])
                 const target = restyleSlotTarget
                 event.target.value = ''
-                if (!files || !files.length || !target) return
+                if (!files.length || !target) return
                 const result = await uploadMaterials(target, files)
                 const item = result?.item
                 if (!item?.url) return

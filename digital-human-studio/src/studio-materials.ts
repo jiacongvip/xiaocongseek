@@ -1,5 +1,5 @@
 import { copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, renameSync, statSync, unlinkSync, writeFileSync } from 'node:fs'
-import { findMediaTool, whichSync } from './platform.js'
+import { findMediaTool, isPathInside, whichSync } from './platform.js'
 import { basename, dirname, extname, isAbsolute, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { execFileSync, spawn } from 'node:child_process'
@@ -151,7 +151,7 @@ function saveCatalog(spaceId: string, items: StudioMaterial[]) {
 export function materialAbsolutePath(spaceId: string, item: StudioMaterial): string {
   const root = spaceMaterialsRoot(spaceId)
   const abs = join(root, item.file)
-  if (abs !== root && !abs.startsWith(`${root}/`)) throw new Error('素材路径无效')
+  if (!isPathInside(root, abs, true)) throw new Error('素材路径无效')
   return abs
 }
 
@@ -241,7 +241,7 @@ export function materialsOpenPath(spaceId: string, slot = ''): string {
   if (!wanted) return root
   if (!isMaterialSlot(wanted)) throw new Error('槽位只能是产品、门店、Logo、场景背景或服装套装')
   const abs = join(root, wanted)
-  if (abs !== root && !abs.startsWith(`${root}/`)) throw new Error('素材路径无效')
+  if (!isPathInside(root, abs, true)) throw new Error('素材路径无效')
   return abs
 }
 
@@ -291,7 +291,7 @@ export function renameStudioMaterial(spaceId: string, id: string, nextName: stri
   }
   const from = materialAbsolutePath(spaceId, item)
   const to = join(spaceMaterialsRoot(spaceId), nextRel)
-  if (to !== spaceMaterialsRoot(spaceId) && !to.startsWith(`${spaceMaterialsRoot(spaceId)}/`)) {
+  if (!isPathInside(spaceMaterialsRoot(spaceId), to, true)) {
     throw new Error('素材路径无效')
   }
   if (nextRel !== item.file) {
@@ -484,7 +484,7 @@ function guessMaterialSlot(filePath: string): MaterialSlot {
 function expandUserPath(input: string): string {
   const raw = String(input || '').trim()
   if (!raw) return ''
-  if (raw.startsWith('~/')) return join(homedir(), raw.slice(2))
+  if (raw.startsWith('~/') || raw.startsWith('~\\')) return join(homedir(), raw.slice(2))
   if (raw === '~') return homedir()
   return isAbsolute(raw) ? resolve(raw) : resolve(raw)
 }

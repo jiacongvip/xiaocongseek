@@ -13,7 +13,14 @@ import time
 from pathlib import Path
 from typing import Any
 
-THEMES: dict[str, dict[str, str]] = {
+THEMES: dict[str, dict[str, Any]] = {
+    'trendy_bilingual_red': {
+        'id': 'trendy_bilingual_red',
+        'label': '网感口播 · 高级红双语',
+        'top_style': 'trendy_red_top',
+        'bottom_style': 'trendy_red_bottom',
+        'sub_style': 'trendy_bilingual_red',
+    },
     'trendy_red': {
         'id': 'trendy_red',
         'label': '网感口播 · 高级红',
@@ -35,7 +42,48 @@ THEMES: dict[str, dict[str, str]] = {
         'bottom_style': 'trendy_cyan_bottom',
         'sub_style': 'trendy_cyan',
     },
+    'serif_behind': {
+        'id': 'serif_behind',
+        'label': '思源宋 · 背后大字',
+        'top_style': 'subtitle_white',
+        'bottom_style': 'title_gold',
+        'sub_style': 'trendy_gold',
+        'behind_person': True,
+    },
 }
+
+_BUNDLED_TITLE_FONTS: dict[str, str] = {
+    'source han serif sc bold': 'Full-SourceHanSerifSC-Bold.otf',
+    'sourcehanserifsc-bold': 'Full-SourceHanSerifSC-Bold.otf',
+    'sourcehanserifcn-bold': 'Full-SourceHanSerifSC-Bold.otf',
+    '思源宋体': 'Full-SourceHanSerifSC-Bold.otf',
+    '思源粗宋': 'Full-SourceHanSerifSC-Bold.otf',
+    'lantinghei sc demibold': 'Full-LantingheiSC-Demibold.otf',
+    '兰亭黑': 'Full-LantingheiSC-Demibold.otf',
+    'noto sans sc': 'NotoSansSC-Black.otf',
+    'sourcehansanscn-heavy': 'NotoSansSC-Black.otf',
+    'sourcehansanscn-bold': 'NotoSansSC-Black.otf',
+    '思源黑体': 'NotoSansSC-Black.otf',
+    'songti sc bold': 'Full-SongtiSC-Bold.ttf',
+    '宋体': 'Full-SongtiSC-Bold.ttf',
+}
+
+
+def _resolve_title_font_path(font_family: str | None) -> str:
+    raw = str(font_family or '').strip()
+    if not raw:
+        return ''
+    if os.path.isabs(raw) and os.path.exists(raw):
+        return raw
+    fname = _BUNDLED_TITLE_FONTS.get(raw.lower(), raw if raw.lower().endswith(('.otf', '.ttf', '.ttc')) else '')
+    if not fname:
+        return ''
+    here = Path(__file__).resolve().parent
+    for base in (here / 'fonts', here.parent / 'fonts'):
+        cand = base / fname
+        if cand.exists():
+            return str(cand)
+    return fname
 
 TRANSITION_MAP = {
     '向右': 'slide_right',
@@ -59,14 +107,18 @@ TONE_SFX_MAP = {
 _PUNC_RE = re.compile(r'[\s，。！？、,.!?；;：:“”""\'\'（）()《》\-—…·]+')
 
 
-def resolve_theme(name: str | None) -> dict[str, str]:
+def resolve_theme(name: str | None) -> dict[str, Any]:
     key = str(name or 'trendy_red').strip().lower()
-    if key in ('red', 'advanced_red', '高级红', '网感口播'):
+    if key in ('trendy_bilingual_red', 'trendykoubo', '高级红双语', '双语高级红'):
+        key = 'trendy_bilingual_red'
+    elif key in ('red', 'advanced_red', '高级红', '网感口播'):
         key = 'trendy_red'
     elif key in ('gold', 'black_gold', '黑金', '黑金杂志'):
         key = 'trendy_gold'
     elif key in ('cyan', 'minimal_cyan', '极简青', '极简白青'):
         key = 'trendy_cyan'
+    elif key in ('serif_behind', 'behind_person', '背后大字', '人后大字'):
+        key = 'serif_behind'
     return dict(THEMES.get(key) or THEMES['trendy_red'])
 
 
@@ -158,8 +210,17 @@ def _normalize_subtitle_items(
 
 
 def build_trendy_recipe(spec: dict[str, Any]) -> dict[str, Any]:
-    """将网感口播语义规划编译为标准 Xiaocongcut 配方。"""
-    theme = resolve_theme(spec.get('theme') or spec.get('style'))
+    """将网感口播语义规划（含 EditTemplateSpec 样式协议）编译为标准 Xiaocongcut 配方。"""
+    tpl_spec = spec.get('template_spec') if isinstance(spec.get('template_spec'), dict) else {}
+    visual_spec = tpl_spec.get('visual') if isinstance(tpl_spec.get('visual'), dict) else {}
+    palette_spec = visual_spec.get('palette') if isinstance(visual_spec.get('palette'), dict) else {}
+    typo_spec = tpl_spec.get('typography') if isinstance(tpl_spec.get('typography'), dict) else {}
+    title_spec = typo_spec.get('titleStyle') if isinstance(typo_spec.get('titleStyle'), dict) else {}
+    sub_spec = typo_spec.get('subtitleStyle') if isinstance(typo_spec.get('subtitleStyle'), dict) else {}
+    audio_spec = tpl_spec.get('audio') if isinstance(tpl_spec.get('audio'), dict) else {}
+    render_spec = tpl_spec.get('render') if isinstance(tpl_spec.get('render'), dict) else {}
+
+    theme = resolve_theme(spec.get('theme') or render_spec.get('engineTheme') or spec.get('style'))
     video_path = os.path.expanduser(str(spec.get('video_path') or spec.get('video') or '').strip())
     raw_clips = spec.get('clips') if isinstance(spec.get('clips'), list) else []
     if not video_path and raw_clips:
@@ -170,6 +231,13 @@ def build_trendy_recipe(spec: dict[str, Any]) -> dict[str, Any]:
 
     info = _probe_video(video_path)
     orig_dur = float(info.get('duration') or 30.0)
+    src_fps = float(info.get('fps') or 25.0)
+    if src_fps < 15.0 or src_fps > 60.0:
+        src_fps = 25.0
+    # 默认继承源视频帧率（避免 25fps 数字人底片硬转 30fps 抖动），显式传 fps 时优先
+    req_fps = spec.get('fps')
+    fps = float(req_fps) if req_fps and 15.0 <= float(req_fps) <= 60.0 else round(src_fps, 3)
+
     orient = str(spec.get('orientation') or 'portrait').lower()
     if orient in ('landscape', '16:9'):
         size = [1920, 1080]
@@ -191,6 +259,8 @@ def build_trendy_recipe(spec: dict[str, Any]) -> dict[str, Any]:
         if mapped:
             tr_by_seg[si] = {'type': mapped, 'duration': min(0.8, max(0.15, float(tr.get('duration') or 0.4)))}
 
+    is_behind_person = bool(theme.get('behind_person')) or str(title_spec.get('layer') or '').strip() == 'behind_person'
+
     clips: list[dict[str, Any]] = []
     if raw_clips:
         for ci, item in enumerate(raw_clips):
@@ -202,9 +272,14 @@ def build_trendy_recipe(spec: dict[str, Any]) -> dict[str, Any]:
                 continue
             if ci in tr_by_seg and ci > 0 and 'transition_in' not in c and 'transition' not in c:
                 c['transition'] = tr_by_seg[ci]
+            if is_behind_person and not c.get('matte'):
+                c['matte'] = 'person'
             clips.append(c)
     else:
-        clips = [{'source': video_path}]
+        c0: dict[str, Any] = {'source': video_path}
+        if is_behind_person:
+            c0['matte'] = 'person'
+        clips = [c0]
 
     # 估算成片时长
     est_dur = 0.0
@@ -217,36 +292,113 @@ def build_trendy_recipe(spec: dict[str, Any]) -> dict[str, Any]:
             est_dur += orig_dur
     total_dur = max(1.0, est_dur)
 
-    # 2) 前 5 秒双行反色大标题（网感口播高级红招牌开头）
+    # 2) 标题层（支持普通前层双行反色大标题 + 招牌「字在人后」思源宋超大字）
     texts: list[dict[str, Any]] = []
     title_cfg = spec.get('title') if isinstance(spec.get('title'), dict) else {}
     top_title = str(title_cfg.get('top_title') or spec.get('top_title') or '').strip()
     bottom_title = str(title_cfg.get('bottom_title') or spec.get('bottom_title') or '').strip()
-    title_end = round(min(float(title_cfg.get('duration') or 5.0), total_dur), 3)
-    if top_title:
-        texts.append({
-            'text': top_title,
-            'style': theme['top_style'],
-            'start': 0.0,
-            'end': title_end,
-            'font_size': 92 if size[0] <= 1080 else 76,
-            'pos': {'an': 9, 'x': 0.92, 'y': 0.11},
-            'intro': 'Fade_In',
-        })
-    if bottom_title:
-        texts.append({
-            'text': bottom_title,
-            'style': theme['bottom_style'],
-            'start': 0.0,
-            'end': title_end,
-            'font_size': 98 if size[0] <= 1080 else 82,
-            'pos': {'an': 9, 'x': 0.92, 'y': 0.185},
-            'intro': 'Fade_In',
-        })
+    title_mode = str(title_spec.get('mode') or 'dual_split').strip()
+    title_dur = float(title_cfg.get('duration') or title_spec.get('durationSec') or 5.0)
+    title_end = round(min(max(0.5, title_dur), total_dur), 3)
+    title_font_path = _resolve_title_font_path(title_spec.get('fontFamily'))
+    accent_hex = str(palette_spec.get('accent') or palette_spec.get('primary') or '').strip()
+    text_primary_hex = str(palette_spec.get('textPrimary') or '').strip()
+
+    title_override_on = bool(title_spec.get('overrideTheme'))
+    if title_mode != 'none':
+        if is_behind_person and (top_title or bottom_title):
+            # 招牌「字在人后」：超大思源粗宋压在人像抠像层后方，头肩自然遮挡文字
+            try:
+                behind_cap = max(2, min(8, int(title_spec.get('topMaxChars') or 8)))
+            except (TypeError, ValueError):
+                behind_cap = 8
+            behind_txt = (top_title or bottom_title)[:behind_cap]
+            behind_font = title_font_path or _resolve_title_font_path('Source Han Serif SC Bold')
+            behind_fs = int(round(size[0] * (0.25 if len(behind_txt) <= 4 else 0.19)))
+            texts.append({
+                'text': behind_txt,
+                'style': 'subtitle_white',
+                'start': 0.0,
+                'end': title_end,
+                'font': behind_font,
+                'font_size': max(140, min(520, behind_fs)),
+                'max_width': int(size[0] * 0.94),
+                'color': text_primary_hex or '#F5F1E8',
+                'outline_color': '#1A1410',
+                'outline': 6,
+                'x_ratio': 0.5,
+                'y_ratio': 0.21,
+                'intro': 'Fade_In',
+            })
+        else:
+            title_pos = str(title_spec.get('position') or 'top_right').strip()
+            if title_pos in ('top_center', 'top_capsule'):
+                top_pos = {'an': 8, 'x': 0.5, 'y': 0.09}
+                bot_pos = {'an': 8, 'x': 0.5, 'y': 0.165}
+            elif title_pos == 'center_overlay':
+                top_pos = {'an': 5, 'x': 0.5, 'y': 0.42}
+                bot_pos = {'an': 5, 'x': 0.5, 'y': 0.50}
+            else:
+                top_pos = {'an': 9, 'x': 0.92, 'y': 0.11}
+                bot_pos = {'an': 9, 'x': 0.92, 'y': 0.185}
+            if top_title:
+                t_top: dict[str, Any] = {
+                    'text': top_title,
+                    'style': theme['top_style'],
+                    'start': 0.0,
+                    'end': title_end,
+                    'font_size': 92 if size[0] <= 1080 else 76,
+                    'pos': top_pos,
+                    'intro': 'Fade_In',
+                }
+                if title_override_on:
+                    if title_font_path:
+                        t_top['font'] = title_font_path
+                    if text_primary_hex:
+                        t_top['color'] = text_primary_hex
+                    if accent_hex:
+                        t_top['outline_color'] = accent_hex
+                texts.append(t_top)
+            if bottom_title and title_mode != 'single_top':
+                t_bot: dict[str, Any] = {
+                    'text': bottom_title,
+                    'style': theme['bottom_style'],
+                    'start': 0.0,
+                    'end': title_end,
+                    'font_size': 98 if size[0] <= 1080 else 82,
+                    'pos': bot_pos,
+                    'intro': 'Fade_In',
+                }
+                if title_override_on:
+                    if title_font_path:
+                        t_bot['font'] = title_font_path
+                    if accent_hex:
+                        t_bot['color'] = accent_hex
+                texts.append(t_bot)
     if isinstance(spec.get('texts'), list):
         texts.extend([t for t in spec['texts'] if isinstance(t, dict) and t.get('text')])
 
-    # 3) 中英双语 + 错落分层 + 关键词放大弹动字幕
+    # 3) 中英双语 + 错落分层 + 关键词放大弹动字幕（仅当 overrideTheme=True 时覆写内置主题样式）
+    sub_style_override: dict[str, Any] = {}
+    if sub_spec and bool(sub_spec.get('overrideTheme')):
+        for k in ('fontFamily', 'fontSize', 'color', 'strokeColor', 'strokeWidth', 'highlightColor', 'positionYRatio', 'layeredKeywords'):
+            if sub_spec.get(k) is not None and sub_spec.get(k) != '':
+                sub_style_override[k] = sub_spec[k]
+        hg = sub_spec.get('highlightGradient')
+        if isinstance(hg, dict) and isinstance(hg.get('colors'), list) and len(hg['colors']) >= 2:
+            sub_style_override['highlightGradient'] = hg
+        if not sub_style_override.get('highlightColor') and (palette_spec.get('highlight') or accent_hex):
+            sub_style_override['highlightColor'] = str(palette_spec.get('highlight') or accent_hex)
+
+    safe_area_spec = visual_spec.get('safeArea') if isinstance(visual_spec.get('safeArea'), dict) else {}
+    safe_override: dict[str, float] | None = None
+    if safe_area_spec:
+        safe_override = {}
+        if safe_area_spec.get('topRatio') is not None:
+            safe_override['top'] = float(safe_area_spec['topRatio'])
+        if safe_area_spec.get('bottomRatio') is not None:
+            safe_override['bottom'] = float(safe_area_spec['bottomRatio'])
+
     sub_items_raw = spec.get('subtitle_items') if isinstance(spec.get('subtitle_items'), list) else []
     asr_segs = spec.get('asr_segments') if isinstance(spec.get('asr_segments'), list) else None
     sub_items = _normalize_subtitle_items(sub_items_raw, total_dur, asr_segs)
@@ -264,9 +416,16 @@ def build_trendy_recipe(spec: dict[str, Any]) -> dict[str, Any]:
             'style': theme['sub_style'],
             'avoid_face': True,
             'language': 'zh',
-            'max_chars': 12,
+            'max_chars': int(sub_spec.get('maxCharsPerLine') or 12),
             'highlight': {'mode': 'auto'},
         }
+    if sub_style_override:
+        subtitles['style_override'] = sub_style_override
+    if safe_override:
+        subtitles['safe'] = safe_override
+    if sub_spec.get('enabled') is False:
+        subtitles['segments'] = []
+        subtitles['mode'] = 'inline'
 
     # 4) 金句强调缩放（若按单段剪辑且触发了 zoom，在该句区间给一段轻推拉节奏）
     zoom_cfg = spec.get('zoom') if isinstance(spec.get('zoom'), dict) else None
@@ -278,10 +437,11 @@ def build_trendy_recipe(spec: dict[str, Any]) -> dict[str, Any]:
                 z_end = float(sub_items[zi]['end'])
                 scale = min(1.35, max(1.08, float(zoom_cfg.get('scale') or 1.18)))
                 if z_start > 0.4 and z_end < total_dur - 0.4:
+                    matte_val = clips[0].get('matte')
                     clips = [
-                        {'source': video_path, 'start': 0.0, 'end': round(z_start, 3)},
-                        {'source': video_path, 'start': round(z_start, 3), 'end': round(z_end, 3), 'scale': scale},
-                        {'source': video_path, 'start': round(z_end, 3), 'end': round(total_dur, 3)},
+                        {'source': video_path, 'start': 0.0, 'end': round(z_start, 3), **({'matte': matte_val} if matte_val else {})},
+                        {'source': video_path, 'start': round(z_start, 3), 'end': round(z_end, 3), 'scale': scale, **({'matte': matte_val} if matte_val else {})},
+                        {'source': video_path, 'start': round(z_end, 3), 'end': round(total_dur, 3), **({'matte': matte_val} if matte_val else {})},
                     ]
         except (TypeError, ValueError):
             pass
@@ -308,24 +468,26 @@ def build_trendy_recipe(spec: dict[str, Any]) -> dict[str, Any]:
         seen_tones.add(tone)
         sfx.append({'path': p, 'at': round(max(0.0, at), 3), 'volume': 0.35})
 
-    # 6) 人声增强 + 低音量氛围 BGM
+    # 6) 人声增强（完整支持 off/clean/strong/broadcast/warm）+ 低音量氛围 BGM
     audio: dict[str, Any] = {}
-    voice_fx = str(spec.get('voice_fx') or 'clean').lower()
-    if voice_fx in ('off', 'clean', 'strong'):
+    voice_fx = str(spec.get('voice_fx') or audio_spec.get('voiceFx') or 'clean').lower()
+    if voice_fx in ('off', 'clean', 'strong', 'broadcast', 'warm'):
         audio['voice_fx'] = voice_fx
     bgm = spec.get('bgm', 'auto')
+    duck_on = bool(audio_spec.get('duckingEnabled', True))
     if bgm and str(bgm).lower() not in ('off', 'none', 'false'):
-        vol = float(spec.get('bgm_volume') if spec.get('bgm_volume') is not None else 0.10)
+        vol = float(spec.get('bgm_volume') if spec.get('bgm_volume') is not None else (audio_spec.get('bgmVolume') if audio_spec.get('bgmVolume') is not None else 0.10))
         if str(bgm).lower() == 'auto':
-            audio['bgm'] = {'mode': 'auto', 'volume': vol, 'duck': True}
+            audio['bgm'] = {'mode': 'auto', 'volume': vol, 'duck': duck_on}
         else:
-            audio['bgm'] = {'path': os.path.expanduser(str(bgm)), 'volume': vol, 'duck': True}
+            audio['bgm'] = {'path': os.path.expanduser(str(bgm)), 'volume': vol, 'duck': duck_on}
 
     name = str(spec.get('name') or spec.get('title_name') or top_title or f'网感口播_{int(time.time())}').strip()
     recipe: dict[str, Any] = {
         'name': name,
         'theme': theme['id'],
         'size': size,
+        'fps': fps,
         'clips': clips,
         'subtitles': subtitles,
     }
@@ -336,9 +498,9 @@ def build_trendy_recipe(spec: dict[str, Any]) -> dict[str, Any]:
     if audio:
         recipe['audio'] = audio
 
-    # 去气口开关（当未手动拆段且用户未传自定义字幕时间轴时，交给引擎自动去停顿切镜）
+    # 去气口开关（当未手动拆段且未传字幕时间轴时走自动去停顿；人后大字禁用 rhythm 避免切镜后丢失 matte）
     remove_silence = spec.get('remove_silence', True)
-    if remove_silence and not sub_items and len(clips) == 1:
+    if remove_silence and not sub_items and len(clips) == 1 and not is_behind_person:
         recipe['rhythm'] = {'cut_on_pause': True}
 
     lut = str(spec.get('lut') or '').strip()
@@ -359,6 +521,15 @@ def save_trendy_project(recipe: dict[str, Any]) -> str:
 
 
 _JY_THEME_COLORS: dict[str, dict[str, Any]] = {
+    'trendy_bilingual_red': {
+        'accent_hex': '#A81C23',
+        'accent_rgb': (168 / 255.0, 28 / 255.0, 35 / 255.0),
+        'top_font': '优设标题黑',
+        'bottom_font': '思源粗宋',
+        'sub_font': '思源粗宋',
+        'en_font': 'Poppins_Bold',
+        'kw_border_rgb': (1.0, 1.0, 1.0),
+    },
     'trendy_red': {
         'accent_hex': '#A81C23',
         'accent_rgb': (168 / 255.0, 28 / 255.0, 35 / 255.0),
@@ -383,6 +554,14 @@ _JY_THEME_COLORS: dict[str, dict[str, Any]] = {
         'sub_font': '经典雅黑',
         'kw_border_rgb': (1.0, 1.0, 1.0),
     },
+    'serif_behind': {
+        'accent_hex': '#E2B45C',
+        'accent_rgb': (226 / 255.0, 180 / 255.0, 92 / 255.0),
+        'top_font': '思源粗宋',
+        'bottom_font': '思源粗宋',
+        'sub_font': '思源粗宋',
+        'kw_border_rgb': (0.10, 0.08, 0.06),
+    },
 }
 
 _JY_TRANSITION_MAP = {
@@ -395,7 +574,7 @@ _JY_TRANSITION_MAP = {
 
 def _split_layered_zh(text: str) -> tuple[str, str]:
     s = str(text or '').strip()
-    if len(s) < 8:
+    if len(s) < 6:
         return s, ''
     mid = len(s) // 2
     best = mid
@@ -409,6 +588,14 @@ def _split_layered_zh(text: str) -> tuple[str, str]:
     if not top or not bot:
         return s[:mid], s[mid:]
     return top, bot
+
+
+def _split_layered_en(text: str) -> tuple[str, str]:
+    words = str(text or '').strip().split()
+    if len(words) < 4:
+        return '', str(text or '').strip()
+    mid = len(words) // 2
+    return ' '.join(words[:mid]), ' '.join(words[mid:])
 
 
 def _default_jianying_draft_folder() -> str:
@@ -602,23 +789,66 @@ def export_trendy_jianying_draft(
 
             en_txt = str(seg.get('en') or '').strip()
             if en_txt:
-                add_text_impl(
-                    text=en_txt,
-                    start=s_t,
-                    end=e_t,
-                    draft_id=draft_id,
-                    transform_x=0.0,
-                    transform_y=-0.72,
-                    font='经典雅黑',
-                    font_color='#F2F2F2',
-                    font_size=5.2,
-                    track_name='sub_en',
-                    border_color='#000000',
-                    border_width=8.0,
-                    shadow_enabled=True,
-                    width=w,
-                    height=h,
-                )
+                en_font = str(palette.get('en_font') or '经典雅黑')
+                if layered:
+                    en_top, en_bot = _split_layered_en(en_txt)
+                    if en_top:
+                        add_text_impl(
+                            text=en_top,
+                            start=s_t,
+                            end=e_t,
+                            draft_id=draft_id,
+                            transform_x=-0.16,
+                            transform_y=-0.56,
+                            font=en_font,
+                            font_color='#FFFFFF',
+                            font_size=5.2,
+                            track_name='sub_en_top',
+                            border_color='#222222',
+                            border_width=8.0,
+                            shadow_enabled=True,
+                            width=w,
+                            height=h,
+                            bold=True,
+                        )
+                    if en_bot:
+                        add_text_impl(
+                            text=en_bot,
+                            start=s_t,
+                            end=e_t,
+                            draft_id=draft_id,
+                            transform_x=0.16,
+                            transform_y=-0.69,
+                            font=en_font,
+                            font_color='#FFFFFF',
+                            font_size=5.2,
+                            track_name='sub_en_bottom',
+                            border_color='#222222',
+                            border_width=8.0,
+                            shadow_enabled=True,
+                            width=w,
+                            height=h,
+                            bold=True,
+                        )
+                else:
+                    add_text_impl(
+                        text=en_txt,
+                        start=s_t,
+                        end=e_t,
+                        draft_id=draft_id,
+                        transform_x=0.0,
+                        transform_y=-0.70,
+                        font=en_font,
+                        font_color='#FFFFFF',
+                        font_size=5.2,
+                        track_name='sub_en',
+                        border_color='#222222',
+                        border_width=8.0,
+                        shadow_enabled=True,
+                        width=w,
+                        height=h,
+                        bold=True,
+                    )
 
         # 4) 提示音效轨
         for si, item in enumerate(recipe.get('sfx') or []):

@@ -216,7 +216,7 @@ def _apply_rhythm(clips: list[dict], rhythm: dict, base_dir: Path,
 
         t = c['target']
         for i, (a, b) in enumerate(bounds):
-            z = (za, zb) if shot_no % 2 == 0 else (zb, za)
+            z = [(0.0, za), (1.0, zb)] if shot_no % 2 == 0 else [(0.0, zb), (1.0, za)]
             out.append({
                 **c,
                 'start': round(a, 3), 'src_len': round(b - a, 3),
@@ -473,6 +473,27 @@ def _family_path(fam: str) -> str | None:
     if os.path.isfile(fam):
         return fam
     if not _FONT_FAMILY_CACHE:
+        # 1) 优先按内置常见字体文件名直连映射（不依赖 fontTools 是否安装）
+        _builtin_aliases = {
+            'source han serif sc bold': 'SourceHanSerifSC-Bold.otf',
+            'source han serif sc': 'SourceHanSerifSC-Bold.otf',
+            '思源粗宋': 'SourceHanSerifSC-Bold.otf',
+            '思源宋体': 'SourceHanSerifSC-Bold.otf',
+            'noto sans sc black': 'NotoSansSC-Black.otf',
+            'noto sans sc bold': 'NotoSansSC-Bold.otf',
+            'noto sans sc': 'NotoSansSC-Bold.otf',
+            '思源黑体': 'NotoSansSC-Bold.otf',
+            'lantinghei sc demibold': 'Lantinghei.ttc',
+            '兰亭黑': 'Lantinghei.ttc',
+            'songti sc bold': 'Songti.ttc',
+            '宋体': 'Songti.ttc',
+        }
+        if os.path.isdir(_FONTS_DIR):
+            for k, fn in _builtin_aliases.items():
+                p = os.path.join(_FONTS_DIR, fn)
+                if os.path.isfile(p):
+                    _FONT_FAMILY_CACHE.setdefault(k, p)
+        # 2) 再用 fontTools 扫描 _FONTS_DIR 中全部字体族名
         try:
             from fontTools.ttLib import TTFont
             for fn in os.listdir(_FONTS_DIR):
@@ -489,7 +510,19 @@ def _family_path(fam: str) -> str | None:
                     continue
         except Exception:
             pass
-    return _FONT_FAMILY_CACHE.get(fam.lower())
+    hit = _FONT_FAMILY_CACHE.get(fam.lower())
+    if hit:
+        return hit
+    # 3) 系统常见中文字体兜底，绝不退回 PIL 10px 默认位图字体
+    for sys_p in (
+        os.path.join(_FONTS_DIR, 'SourceHanSerifSC-Bold.otf'),
+        os.path.join(_FONTS_DIR, 'NotoSansSC-Bold.otf'),
+        '/System/Library/Fonts/STHeiti Medium.ttc',
+        '/System/Library/Fonts/PingFang.ttc',
+    ):
+        if os.path.isfile(sys_p):
+            return sys_p
+    return None
 
 
 def _grad_png(g: dict, tmp) -> tuple:
@@ -564,11 +597,32 @@ def _grad_png(g: dict, tmp) -> tuple:
         out = Image.alpha_composite(out, sh)
     oc = rgb(g.get('outline_color') or '#000000')
     out.paste(Image.new('RGBA', (w, h), oc + (255,)), (0, 0), stroke_m)
-    out.paste(grad.convert('RGBA'), (0, 0), glyph)
+    hl_spans = g.get('spans') if isinstance(g.get('spans'), list) and g.get('spans') else None
+    if hl_spans:
+        # 整行先铺正常底色，再仅对关键词 spans 区域铺多色标渐变（零错位）
+        base_col = rgb(g.get('color') or '#FFFFFF')
+        out.paste(Image.new('RGBA', (w, h), base_col + (255,)), (0, 0), glyph)
+        hl_mask = Image.new('L', (w, h), 0)
+        for sp in hl_spans:
+            try:
+                s_idx = max(0, min(len(text), int(sp['start'])))
+                e_idx = max(s_idx, min(len(text), int(sp['end'])))
+            except (KeyError, TypeError, ValueError):
+                continue
+            if e_idx <= s_idx:
+                continue
+            x0 = max(0, int(ox + probe.textlength(text[:s_idx], font=font)) - 1)
+            x1 = min(w, int(ox + probe.textlength(text[:e_idx], font=font)) + 1)
+            if x1 > x0:
+                hl_mask.paste(glyph.crop((x0, 0, x1, h)), (x0, 0))
+        out.paste(grad.convert('RGBA'), (0, 0), hl_mask)
+    else:
+        out.paste(grad.convert('RGBA'), (0, 0), glyph)
     sx, sy = int(g.get('scale_x') or 100), int(g.get('scale_y') or 100)
     if sx != 100 or sy != 100:
         out = out.resize((max(1, int(w * sx / 100)), max(1, int(h * sy / 100))), Image.LANCZOS)
-    fp = tmp / f"grad_{abs(hash((text, g['from'], g['to'], str(sorted((sp.get('pos'), sp.get('color')) for sp in (g.get('stops') or []))), g.get('color'), size, sx, sy, outline, shad))) % (10 ** 10)}.png"
+    spans_key = str([(sp.get('start'), sp.get('end')) for sp in (hl_spans or [])])
+    fp = tmp / f"grad_{abs(hash((text, g['from'], g['to'], str(sorted((sp.get('pos'), sp.get('color')) for sp in (g.get('stops') or []))), g.get('color'), spans_key, size, sx, sy, outline, shad))) % (10 ** 10)}.png"
     out.save(fp)
     return str(fp), out.size
 
@@ -734,6 +788,9 @@ def render_recipe(recipe: dict, out_path: str, base_dir: Path | str = '.',
         # 推拉（Ken Burns）：zoompan 逐帧放大；keyframes 支持任意中间时间点
         if c.get('zoom'):
             pts = c['zoom']
+            if (isinstance(pts, (list, tuple)) and len(pts) == 2
+                    and isinstance(pts[0], (int, float)) and isinstance(pts[1], (int, float))):
+                pts = [(0.0, float(pts[0])), (1.0, float(pts[1]))]
             frames = max(1, int(round(c['duration'] * FPS)))
 
             def seg_expr(i):
@@ -879,11 +936,16 @@ def render_recipe(recipe: dict, out_path: str, base_dir: Path | str = '.',
         alpha = _person_alpha(c['src'], ms, me)
         i = add_input(['-i', alpha])
         layer_no += 1
+        m_pip = c.get('pip')
+        m_scale_w = int(W * float(m_pip.get('width'))) if m_pip else W
+        m_geo = f'scale={m_scale_w}:-2:force_original_aspect_ratio=decrease,setsar=1,fps={FPS}'
+        mx = f'(W-w)*{float(m_pip.get("x")):.4f}' if m_pip else '(W-w)/2'
+        my = f'(H-h)*{float(m_pip.get("y")):.4f}' if m_pip else '(H-h)/2'
         # 开了背景虚化时，这层透明人像的边缘会带一圈原始背景（糊底上就是发光描边），
         # 所以同样要收一下 alpha；没开虚化就保持原样（文字压边更准）。
         if look_cfg.get('bg_blur') or look_cfg.get('bg_dim'):
             filters.append(
-                f'[{i}:v]format=rgba,split=2[mp{layer_no}][mm{layer_no}]'
+                f'[{i}:v]{m_geo},format=rgba,split=2[mp{layer_no}][mm{layer_no}]'
             )
             filters.append(
                 f'[mm{layer_no}]alphaextract,erosion,erosion,gblur=sigma=0.8,format=gray[mk{layer_no}]'
@@ -897,10 +959,10 @@ def render_recipe(recipe: dict, out_path: str, base_dir: Path | str = '.',
             )
         else:
             filters.append(
-                f'[{i}:v]format=rgba,setpts=PTS-STARTPTS+{c["target"] + max(0.0, ms - c["start"]):.3f}/TB[matte{layer_no}]'
+                f'[{i}:v]{m_geo},format=rgba,setpts=PTS-STARTPTS+{c["target"] + max(0.0, ms - c["start"]):.3f}/TB[matte{layer_no}]'
             )
         filters.append(
-            f'[{cur}][matte{layer_no}]overlay=x=0:y=0:format=auto:eof_action=pass:'
+            f'[{cur}][matte{layer_no}]overlay=x={mx}:y={my}:format=auto:eof_action=pass:'
             f"enable='between(t,{c['target'] + max(0.0, ms - c['start']):.3f},"
             f"{c['target'] + max(0.0, ms - c['start']) + (me - ms):.3f})'[v{layer_no}m]"
         )
@@ -962,6 +1024,7 @@ def render_recipe(recipe: dict, out_path: str, base_dir: Path | str = '.',
                 safe=subs.get('safe'),
                 head=head,
                 auto_y=bool(subs.get('auto_y')),
+                style_override=subs.get('style_override'),
                 out_path=ass_file,
             )
             # 底条：ASS 的半透明背景这版 libass 不认，改用 drawbox 画在字下面

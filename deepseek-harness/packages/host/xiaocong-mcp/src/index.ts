@@ -196,6 +196,9 @@ function buildMcpServer(shellPort: () => number | undefined, bridgeToken: string
   registerGet('xiaocong_templates', '列出可用模板', '/digital-human-studio/templates')
   registerGet('xiaocong_recipes', '列出可用出片配方（recipes）', '/digital-human-studio/recipes')
   registerGet('xiaocong_engine_doctor', '剪辑引擎体检：Xiaocongcut 依赖、字体、Python 环境', '/digital-human-studio/engine/doctor', undefined, 120_000)
+  registerGet('xiaocong_setup_status', '检测本机 9 项运行环境（node/runtime/engine/ffmpeg/fonts/crawler/asr/publish/data）实时就绪状态与磁盘占用', '/digital-human-studio/setup/status', undefined, 60_000)
+  registerGet('xiaocong_env_install_guide', '获取本机运行环境完整安装与排障指南：返回操作系统/架构、9 项实时状态、每项精确安装路径、校验命令、国内镜像手动安装命令与兼容性排障方案，帮助外部 AI（豆包/WorkBuddy/Claude Code 等）替用户装好环境', '/digital-human-studio/setup/install-guide', undefined, 60_000)
+  registerPost('xiaocong_setup_install', '触发本机单项运行环境自动安装（payload 传 {"key":"engine|crawler|asr|publish|node"}），适合客户环境缺失时一键安装或配合 xiaocong_env_install_guide 排障', '/digital-human-studio/setup/install', 900_000)
   registerGet('xiaocong_render_batch_status', '批量渲染队列状态', '/digital-human-studio/render_batch_status')
   registerGet('xiaocong_image_models', '列出可用生图模型', '/digital-human-studio/image/models')
   registerGet('xiaocong_digital_human_defaults', '数字人默认配置（模型/声音/形象）', '/digital-human-studio/digital-human/defaults')
@@ -246,11 +249,28 @@ function buildMcpServer(shellPort: () => number | undefined, bridgeToken: string
 
   addTool('xiaocong_image_create', {
     title: 'xiaocong_image_create',
-    description: '创建生图任务（参数随 payload 转发，如 model/prompt/size），返回任务 id',
-    inputSchema: { payload: z.record(z.string(), z.unknown()).describe('生图参数对象') },
+    description: '创建生图或图生图任务（支持文生图与带参考图的同人一致性扩图/换装/换景）。支持传入 prompt、model（如 gpt-image-2）、ratio/size，以及 image / images / reference_images（支持公网 HTTPS URL、本机图片绝对路径或 data URL，后端会自动上传为公网图并传给模型），返回任务结果与图片地址',
+    inputSchema: {
+      prompt: z.string().optional().describe('生图/改图提示词（也可放在 payload.prompt 中）'),
+      model: z.string().optional().describe('生图模型 ID（如 gpt-image-2，不传默认选用可用生图模型）'),
+      ratio: z.string().optional().describe('画幅比例，如 1:1、9:16、16:9、3:4'),
+      size: z.string().optional().describe('可选显式分辨率，如 1024x1536'),
+      n: z.number().optional().describe('可选生成张数（1-4，默认 1）'),
+      image: z.union([z.string(), z.array(z.string())]).optional().describe('单张或多张参考图（支持公网 HTTPS URL、本机绝对路径或 data URL），用于人物一致扩图/换装/换背景'),
+      images: z.array(z.string()).optional().describe('多张参考图数组（image 的别名）'),
+      reference_images: z.array(z.string()).optional().describe('多张参考图数组（image 的别名）'),
+      title: z.string().optional().describe('可选任务标题'),
+      payload: z.record(z.string(), z.unknown()).optional().describe('兼容旧调用方式：也可把上述全部参数放在 payload 对象中传入'),
+    },
   }, async (args) => {
+    const merged: Record<string, unknown> = {
+      ...((args?.payload ?? {}) as Record<string, unknown>),
+    }
+    for (const key of ['prompt', 'model', 'ratio', 'size', 'n', 'image', 'images', 'reference_images', 'title'] as const) {
+      if (args?.[key] !== undefined) merged[key] = args[key]
+    }
     try {
-      return text(await post('/digital-human-studio/image/create', (args?.payload ?? {}) as Record<string, unknown>, 120_000))
+      return text(await post('/digital-human-studio/image/create', merged, 300_000))
     } catch (error) {
       return text({ success: false, error: error instanceof Error ? error.message : String(error) })
     }

@@ -1,0 +1,625 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>手绘水彩商业绘本 · 小店老板 4.5秒样片</title>
+<style>
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  html, body {
+    width: 100%;
+    height: 100%;
+    background: #1b1815;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    overflow: hidden;
+    font-family: "PingFang SC", "Hiragino Sans GB", "Noto Sans SC", "Microsoft YaHei", sans-serif;
+  }
+  #stage-wrap {
+    position: relative;
+    width: 1080px;
+    height: 1920px;
+    transform-origin: center center;
+    box-shadow: 0 24px 80px rgba(0, 0, 0, 0.55);
+    overflow: hidden;
+    background: #E8DFD3;
+  }
+  svg#scene {
+    width: 1080px;
+    height: 1920px;
+    display: block;
+  }
+  .bubble-speaker {
+    font-family: "PingFang SC", "Hiragino Sans GB", sans-serif;
+    font-weight: 700;
+    font-size: 30px;
+    fill: #C94A2F;
+    letter-spacing: 2px;
+  }
+  .bubble-text {
+    font-family: "Songti SC", "STSong", "Noto Serif SC", "PingFang SC", serif;
+    font-weight: 700;
+    font-size: 46px;
+    fill: #241E1A;
+    letter-spacing: 2px;
+  }
+</style>
+</head>
+<body>
+<div id="stage-wrap">
+  <svg id="scene" viewBox="0 0 1080 1920" xmlns="http://www.w3.org/2000/svg">
+    <defs>
+      <!-- 温暖墙面渐变 -->
+      <linearGradient id="wallGrad" x1="0" y1="0" x2="1" y2="1">
+        <stop offset="0%" stop-color="#ECE3D6" />
+        <stop offset="50%" stop-color="#E4D8C8" />
+        <stop offset="100%" stop-color="#D9CBB8" />
+      </linearGradient>
+
+      <!-- 天花板柔和阴影 -->
+      <linearGradient id="ceilingGrad" x1="0" y1="0" x2="0" y2="1">
+        <stop offset="0%" stop-color="#D7C8B5" />
+        <stop offset="100%" stop-color="#EAE1D4" />
+      </linearGradient>
+
+      <!-- 吊灯温暖光锥 -->
+      <radialGradient id="lampGlow" cx="50%" cy="8%" r="72%" fx="50%" fy="5%">
+        <stop offset="0%" stop-color="#FFE39B" stop-opacity="0.72" />
+        <stop offset="35%" stop-color="#F7C773" stop-opacity="0.34" />
+        <stop offset="75%" stop-color="#F2B85E" stop-opacity="0.08" />
+        <stop offset="100%" stop-color="#F2B85E" stop-opacity="0" />
+      </radialGradient>
+
+      <!-- 灯泡核心光晕 -->
+      <radialGradient id="bulbCore" cx="50%" cy="50%" r="50%">
+        <stop offset="0%" stop-color="#FFFDF2" />
+        <stop offset="55%" stop-color="#FFE599" />
+        <stop offset="100%" stop-color="#F2AE49" stop-opacity="0" />
+      </radialGradient>
+
+      <!-- 玻璃门阳光渐变 -->
+      <linearGradient id="glassGrad" x1="0" y1="0" x2="1" y2="1">
+        <stop offset="0%" stop-color="#FAF6EE" />
+        <stop offset="55%" stop-color="#F0E9DC" />
+        <stop offset="100%" stop-color="#E4DACA" />
+      </linearGradient>
+
+      <!-- 阳光斜射光束 -->
+      <linearGradient id="sunBeam" x1="1" y1="0" x2="0" y2="1">
+        <stop offset="0%" stop-color="#FFF9EC" stop-opacity="0.52" />
+        <stop offset="60%" stop-color="#F9E8C9" stop-opacity="0.16" />
+        <stop offset="100%" stop-color="#F9E8C9" stop-opacity="0" />
+      </linearGradient>
+
+      <!-- 吧台木纹渐变 -->
+      <linearGradient id="counterTopGrad" x1="0" y1="0" x2="0" y2="1">
+        <stop offset="0%" stop-color="#DFBF9B" />
+        <stop offset="55%" stop-color="#C89E74" />
+        <stop offset="100%" stop-color="#A67C54" />
+      </linearGradient>
+      <linearGradient id="counterFrontGrad" x1="0" y1="0" x2="0" y2="1">
+        <stop offset="0%" stop-color="#B98E64" />
+        <stop offset="25%" stop-color="#C69D73" />
+        <stop offset="85%" stop-color="#B78D64" />
+        <stop offset="100%" stop-color="#9A724C" />
+      </linearGradient>
+
+      <!-- 地面暖米渐变 -->
+      <linearGradient id="floorGrad" x1="0" y1="0" x2="0" y2="1">
+        <stop offset="0%" stop-color="#E8DEC9" />
+        <stop offset="40%" stop-color="#EFE6D6" />
+        <stop offset="100%" stop-color="#DFD2BE" />
+      </linearGradient>
+
+      <!-- 橘红围裙渐变 -->
+      <linearGradient id="apronOrange" x1="0" y1="0" x2="1" y2="1">
+        <stop offset="0%" stop-color="#E26D38" />
+        <stop offset="65%" stop-color="#CF5928" />
+        <stop offset="100%" stop-color="#B5491F" />
+      </linearGradient>
+
+      <!-- 老板深褐围裙渐变 -->
+      <linearGradient id="apronDark" x1="0" y1="0" x2="0" y2="1">
+        <stop offset="0%" stop-color="#6B5E56" />
+        <stop offset="100%" stop-color="#4A3F39" />
+      </linearGradient>
+
+      <!-- 手绘墨线轻微抖动滤镜 -->
+      <filter id="inkWobble" x="-6%" y="-6%" width="112%" height="112%">
+        <feTurbulence type="fractalNoise" baseFrequency="0.016" numOctaves="2" seed="7" result="noise" />
+        <feDisplacementMap in="SourceGraphic" in2="noise" scale="2.8" xChannelSelector="R" yChannelSelector="G" />
+      </filter>
+
+      <!-- 柔和投影 -->
+      <filter id="softShadow" x="-15%" y="-15%" width="130%" height="130%">
+        <feDropShadow dx="0" dy="8" stdDeviation="10" flood-color="#4A3828" flood-opacity="0.16" />
+      </filter>
+
+      <!-- 水彩纸张颗粒 -->
+      <filter id="paperGrain" x="0" y="0" width="100%" height="100%">
+        <feTurbulence type="fractalNoise" baseFrequency="0.72" numOctaves="3" seed="19" result="grain" />
+        <feColorMatrix type="saturate" values="0" in="grain" result="gray" />
+        <feComponentTransfer in="gray">
+          <feFuncA type="linear" slope="0.075" />
+        </feComponentTransfer>
+      </filter>
+
+      <!-- 气泡剪裁（逐字显现用） -->
+      <clipPath id="line1Clip">
+        <rect id="line1ClipRect" x="175" y="340" width="0" height="75" />
+      </clipPath>
+      <clipPath id="line2Clip">
+        <rect id="line2ClipRect" x="175" y="410" width="0" height="75" />
+      </clipPath>
+    </defs>
+
+    <!-- 整体镜头推进组 -->
+    <g id="camera" transform="translate(540,960) scale(1) translate(-540,-960)">
+      <!-- 1. 背景墙面与天花板 -->
+      <rect x="0" y="0" width="1080" height="1560" fill="url(#wallGrad)" />
+      <polygon points="0,0 1080,0 1080,310 735,380 0,340" fill="url(#ceilingGrad)" opacity="0.88" />
+      <!-- 天花板与墙面交界细线 -->
+      <polyline points="0,340 735,380 1080,310" fill="none" stroke="#BFAEA0" stroke-width="4" opacity="0.75" />
+
+      <!-- 墙面柔和的水彩晕染块 -->
+      <ellipse cx="220" cy="540" rx="260" ry="180" fill="#D5C2AC" opacity="0.22" />
+      <ellipse cx="640" cy="780" rx="300" ry="220" fill="#F6E5C8" opacity="0.25" />
+
+      <!-- 2. 地面 -->
+      <rect x="0" y="1495" width="1080" height="425" fill="url(#floorGrad)" />
+      <line x1="0" y1="1585" x2="1080" y2="1585" stroke="#4D3D30" stroke-width="5" opacity="0.65" />
+      <line x1="0" y1="1498" x2="1080" y2="1498" stroke="#A69482" stroke-width="3" opacity="0.55" />
+
+      <!-- 3. 右侧阳光玻璃店门 -->
+      <g id="shop-door" filter="url(#inkWobble)">
+        <!-- 门框外廓 -->
+        <polygon points="738,378 1080,322 1080,1510 738,1452" fill="#CFC4B6" stroke="#A59889" stroke-width="4" />
+        <!-- 左扇玻璃 -->
+        <polygon points="764,426 958,402 958,1458 764,1425" fill="url(#glassGrad)" stroke="#BDB1A3" stroke-width="3.5" />
+        <!-- 右扇玻璃（延伸至画外） -->
+        <polygon points="996,396 1080,386 1080,1476 996,1462" fill="url(#glassGrad)" stroke="#BDB1A3" stroke-width="3.5" />
+        <!-- 门框横梁 -->
+        <polygon points="764,1175 958,1190 958,1232 764,1214" fill="#D5CABE" />
+        <polygon points="996,1192 1080,1200 1080,1242 996,1235" fill="#D5CABE" />
+        <!-- 门把手 -->
+        <rect x="980" y="885" width="14" height="125" rx="6" fill="#9E9183" stroke="#6E6257" stroke-width="2.5" />
+      </g>
+
+      <!-- 玻璃门斜射阳光光束 -->
+      <polygon id="sun-ray" points="764,430 1080,388 1080,1520 520,1520" fill="url(#sunBeam)" opacity="0.58" />
+
+      <!-- 4. 左侧木质货架与茶罐/礼盒 -->
+      <g id="left-shelf" filter="url(#inkWobble)">
+        <!-- 货架侧板与背影 -->
+        <rect x="0" y="610" width="292" height="540" fill="#CEB9A2" opacity="0.45" />
+        <rect x="278" y="610" width="16" height="540" fill="#B59472" stroke="#8C6D4F" stroke-width="3" />
+        <!-- 顶层物品 -->
+        <rect x="14" y="492" width="76" height="118" rx="4" fill="#D8C3AA" stroke="#9B8268" stroke-width="3" />
+        <rect x="104" y="514" width="66" height="96" rx="4" fill="#CDB498" stroke="#967C62" stroke-width="3" />
+        <rect x="182" y="544" width="84" height="66" rx="4" fill="#E0CEB8" stroke="#9B8268" stroke-width="3" />
+        <line x1="194" y1="566" x2="252" y2="566" stroke="#A68E75" stroke-width="3" />
+        <!-- 第一层木板 -->
+        <rect x="0" y="608" width="294" height="18" fill="#B8926A" stroke="#856546" stroke-width="3" />
+        <!-- 第二层瓶罐 -->
+        <rect x="18" y="676" width="52" height="92" rx="6" fill="#E8DCCB" stroke="#9A836B" stroke-width="3" />
+        <rect x="24" y="704" width="40" height="26" fill="#C9B39A" />
+        <rect x="82" y="684" width="54" height="84" rx="6" fill="#DFD0BC" stroke="#9A836B" stroke-width="3" />
+        <rect x="88" y="710" width="42" height="24" fill="#C3AA8E" />
+        <rect x="148" y="678" width="52" height="90" rx="6" fill="#E6D9C7" stroke="#9A836B" stroke-width="3" />
+        <rect x="210" y="692" width="56" height="76" rx="6" fill="#D8C4AC" stroke="#9A836B" stroke-width="3" />
+        <!-- 第二层木板 -->
+        <rect x="0" y="766" width="294" height="18" fill="#B8926A" stroke="#856546" stroke-width="3" />
+        <!-- 第三层罐子 -->
+        <rect x="16" y="838" width="56" height="82" rx="6" fill="#DFD1BE" stroke="#9A836B" stroke-width="3" />
+        <rect x="84" y="844" width="58" height="76" rx="6" fill="#E8DCCB" stroke="#9A836B" stroke-width="3" />
+        <rect x="154" y="834" width="56" height="86" rx="6" fill="#D5C1A9" stroke="#9A836B" stroke-width="3" />
+        <!-- 第三层木板 -->
+        <rect x="0" y="920" width="294" height="18" fill="#B8926A" stroke="#856546" stroke-width="3" />
+        <!-- 第四层罐子 -->
+        <rect x="24" y="998" width="58" height="86" rx="6" fill="#E6D9C7" stroke="#9A836B" stroke-width="3" />
+        <rect x="96" y="1004" width="58" height="80" rx="6" fill="#D8C5AE" stroke="#9A836B" stroke-width="3" />
+      </g>
+
+      <!-- 5. 后墙菜单板 -->
+      <g id="menu-board" filter="url(#softShadow)">
+        <rect x="424" y="655" width="256" height="292" rx="8" fill="#F6EFE4" stroke="#CFC1B0" stroke-width="4" />
+        <!-- 菜单左列：点位 + 菜品条 -->
+        <g opacity="0.88">
+          <circle cx="458" cy="702" r="9" fill="#8B6852" />
+          <circle cx="484" cy="702" r="8" fill="#A68268" />
+          <circle cx="508" cy="702" r="8" fill="#C29B7B" />
+          <circle cx="532" cy="702" r="7" fill="#D9B38C" />
+
+          <circle cx="458" cy="744" r="9" fill="#C9734E" />
+          <rect x="480" y="738" width="66" height="10" rx="5" fill="#B8A491" />
+          <circle cx="458" cy="780" r="8" fill="#9E7E66" />
+          <rect x="480" y="774" width="52" height="10" rx="5" fill="#C4B3A2" />
+          <circle cx="458" cy="816" r="9" fill="#C89F72" />
+          <rect x="480" y="810" width="74" height="10" rx="5" fill="#B8A491" />
+          <circle cx="458" cy="854" r="11" fill="#A78B76" />
+          <rect x="480" y="848" width="58" height="10" rx="5" fill="#C4B3A2" />
+          <circle cx="458" cy="896" r="11" fill="#C4A588" />
+          <rect x="480" y="890" width="68" height="10" rx="5" fill="#B8A491" />
+
+          <!-- 右列：套餐推荐块 -->
+          <rect x="574" y="698" width="76" height="12" rx="6" fill="#B09B88" />
+          <rect x="574" y="726" width="60" height="10" rx="5" fill="#C7B6A5" />
+          <rect x="574" y="756" width="72" height="10" rx="5" fill="#C7B6A5" />
+          <rect x="574" y="786" width="54" height="10" rx="5" fill="#C7B6A5" />
+          <!-- 两个亮色套餐推荐方块 -->
+          <rect x="574" y="822" width="42" height="44" rx="5" fill="#EFC985" />
+          <rect x="624" y="822" width="44" height="44" rx="5" fill="#DA7E56" />
+          <rect x="574" y="882" width="90" height="10" rx="5" fill="#C4B3A2" />
+        </g>
+      </g>
+
+      <!-- 6. 暖色吊灯与柔光光锥 -->
+      <g id="lamp-group" transform="translate(485,430)">
+        <!-- 柔和光锥 -->
+        <polygon id="lamp-cone" points="-35,165 35,165 360,620 -360,620" fill="url(#lampGlow)" />
+        <!-- 灯绳 -->
+        <line x1="0" y1="-110" x2="0" y2="112" stroke="#473A32" stroke-width="6" stroke-linecap="round" />
+        <rect x="-12" y="102" width="24" height="18" rx="4" fill="#5A4A40" />
+        <!-- 灯泡 -->
+        <circle id="lamp-bulb-halo" cx="0" cy="176" r="46" fill="url(#bulbCore)" opacity="0.85" />
+        <circle cx="0" cy="172" r="20" fill="#FFF7DF" stroke="#D9A65B" stroke-width="3" />
+        <!-- 灯罩 -->
+        <path d="M -88,166 C -68,112 68,112 88,166 Z" fill="#C69459" stroke="#4D3E34" stroke-width="6" stroke-linejoin="round" filter="url(#inkWobble)" />
+        <path d="M -84,166 Q 0,154 84,166" fill="none" stroke="#8C6239" stroke-width="4" />
+      </g>
+
+      <!-- 7. 老板角色（吧台后，左侧） -->
+      <g id="boss-root" transform="translate(310,1115)">
+        <!-- 老板呼吸/倾斜容器 -->
+        <g id="boss-body" filter="url(#inkWobble)">
+          <!-- 躯干与左肩手臂（搭在吧台上） -->
+          <path d="M -132,10 C -132,-95 -88,-168 -18,-178 L 28,-178 C 82,-168 118,-112 126,-26 L 126,16 L -132,16 Z"
+                fill="#EFE7DA" stroke="#221D1A" stroke-width="15" stroke-linejoin="round" />
+          <!-- 左臂内折线 -->
+          <path d="M -78,-102 C -88,-52 -88,-8 -82,12" fill="none" stroke="#221D1A" stroke-width="12" stroke-linecap="round" />
+          <!-- 深褐色围裙 -->
+          <path d="M -56,-156 L -48,-90 L 42,-90 L 48,-156" fill="none" stroke="#221D1A" stroke-width="10" stroke-linecap="round" />
+          <path d="M -64,-96 L 52,-96 L 68,16 L -74,16 Z" fill="url(#apronDark)" stroke="#221D1A" stroke-width="10" stroke-linejoin="round" />
+          <!-- 围裙口袋 -->
+          <path d="M -26,-36 L 26,-36 L 28,4 L -28,4 Z" fill="none" stroke="#362E2A" stroke-width="4" opacity="0.65" />
+
+          <!-- 右臂（抬起指点动作，围绕右肩旋转） -->
+          <g id="boss-arm" transform="translate(56,-120)">
+            <!-- 上臂+前臂 -->
+            <path d="M 0,10 C 38,48 64,62 106,4 C 118,-12 126,-28 134,-42"
+                  fill="none" stroke="#221D1A" stroke-width="26" stroke-linecap="round" stroke-linejoin="round" />
+            <path d="M 0,10 C 38,48 64,62 106,4 C 118,-12 126,-28 134,-42"
+                  fill="none" stroke="#EFE7DA" stroke-width="12" stroke-linecap="round" stroke-linejoin="round" />
+            <!-- 手部与指向食指 -->
+            <g transform="translate(136,-44)">
+              <circle cx="0" cy="4" r="20" fill="#EFE7DA" stroke="#221D1A" stroke-width="8" />
+              <!-- 竖起的食指 -->
+              <path d="M 4,-8 L 28,-44 C 33,-52 44,-46 38,-36 L 14,0"
+                    fill="#EFE7DA" stroke="#221D1A" stroke-width="8" stroke-linecap="round" stroke-linejoin="round" />
+              <!-- 弯曲的其余手指 -->
+              <path d="M 10,8 C 22,8 26,18 14,22" fill="none" stroke="#221D1A" stroke-width="7" stroke-linecap="round" />
+            </g>
+          </g>
+
+          <!-- 老板头部（绕颈部轻微晃动） -->
+          <g id="boss-head" transform="translate(-8,-265)">
+            <ellipse cx="0" cy="0" rx="100" ry="96" fill="#EFE7DA" stroke="#221D1A" stroke-width="15" />
+            <!-- 圆框眼镜 -->
+            <g id="boss-glasses" transform="translate(16,8)">
+              <!-- 左侧镜腿 -->
+              <line x1="-108" y1="-2" x2="-48" y2="2" stroke="#221D1A" stroke-width="6.5" stroke-linecap="round" />
+              <!-- 左镜片 -->
+              <circle cx="-22" cy="4" r="26" fill="#FAF5EC" fill-opacity="0.55" stroke="#221D1A" stroke-width="6.5" />
+              <!-- 鼻梁 -->
+              <path d="M 4,2 Q 16,-4 28,0" fill="none" stroke="#221D1A" stroke-width="6" stroke-linecap="round" />
+              <!-- 右镜片 -->
+              <circle cx="54" cy="-2" r="25" fill="#FAF5EC" fill-opacity="0.55" stroke="#221D1A" stroke-width="6.5" />
+              <!-- 镜片微反光 -->
+              <path id="glass-glint" d="M -32,-6 L -18,-14 M 44,-12 L 58,-18" stroke="#FFFFFF" stroke-width="4" stroke-linecap="round" opacity="0.7" />
+            </g>
+          </g>
+        </g>
+      </g>
+
+      <!-- 8. 吧台与收银机 -->
+      <g id="counter-group" filter="url(#inkWobble)">
+        <!-- 右侧收银机（露在店员后方） -->
+        <g transform="translate(805,1030)">
+          <polygon points="8,10 86,2 96,74 14,76" fill="#CFC4B7" stroke="#5A4F46" stroke-width="5" stroke-linejoin="round" />
+          <polygon points="18,18 76,12 82,60 22,62" fill="#9E9388" opacity="0.6" />
+          <rect x="20" y="74" width="66" height="46" rx="4" fill="#BFB3A6" stroke="#5A4F46" stroke-width="5" />
+        </g>
+
+        <!-- 吧台立面 -->
+        <rect x="0" y="1165" width="926" height="350" fill="url(#counterFrontGrad)" stroke="#755538" stroke-width="4" />
+        <!-- 竖向木板拼缝纹理 -->
+        <g stroke="#8E6744" stroke-width="2.5" opacity="0.45">
+          <line x1="90" y1="1175" x2="90" y2="1510" />
+          <line x1="185" y1="1175" x2="185" y2="1510" />
+          <line x1="280" y1="1175" x2="280" y2="1510" />
+          <line x1="375" y1="1175" x2="375" y2="1510" />
+          <line x1="470" y1="1175" x2="470" y2="1510" />
+          <line x1="565" y1="1175" x2="565" y2="1510" />
+          <line x1="660" y1="1175" x2="660" y2="1510" />
+          <line x1="755" y1="1175" x2="755" y2="1510" />
+          <line x1="850" y1="1175" x2="850" y2="1510" />
+        </g>
+        <!-- 吧台顶面与投影 -->
+        <rect x="0" y="1165" width="926" height="22" fill="#7D5A3B" opacity="0.32" />
+        <polygon points="0,1110 924,1110 946,1135 946,1168 0,1168" fill="url(#counterTopGrad)" stroke="#755538" stroke-width="4.5" stroke-linejoin="round" />
+        <line x1="0" y1="1136" x2="942" y2="1136" stroke="#E9D3B8" stroke-width="4" opacity="0.7" />
+        <!-- 吧台底部踢脚线 -->
+        <rect x="0" y="1496" width="926" height="18" fill="#8E6A4A" opacity="0.65" />
+      </g>
+
+      <!-- 9. 店员角色（吧台前右侧，橘红围裙+记录板） -->
+      <g id="clerk-root" transform="translate(765,1518)">
+        <!-- 脚底柔和投影 -->
+        <ellipse cx="14" cy="14" rx="115" ry="22" fill="#8B7763" opacity="0.28" />
+
+        <g id="clerk-body" filter="url(#inkWobble)">
+          <!-- 深色长裤与鞋子 -->
+          <path d="M -52,-130 L -46,-6 L -12,-6 L -6,-115 L 4,-115 L 10,-6 L 52,-6 L 56,-130 Z"
+                fill="#2D2724" stroke="#1E1A17" stroke-width="10" stroke-linejoin="round" />
+          <!-- 鞋子 -->
+          <ellipse cx="-32" cy="2" rx="28" ry="11" fill="#1E1A17" />
+          <ellipse cx="26" cy="4" rx="30" ry="11" fill="#1E1A17" />
+
+          <!-- 身体主轮廓（浅米色衣身） -->
+          <path d="M -54,-385 C -18,-396 36,-386 58,-342 C 74,-306 78,-212 72,-128 L -58,-128 C -64,-220 -66,-330 -54,-385 Z"
+                fill="#EFE7DA" stroke="#221D1A" stroke-width="14" stroke-linejoin="round" />
+
+          <!-- 橘红色围裙（核心亮色焦点） -->
+          <path d="M -46,-348 L 28,-364 L 46,-118 L -64,-126 Z"
+                fill="url(#apronOrange)" stroke="#221D1A" stroke-width="10" stroke-linejoin="round" />
+          <!-- 围裙背带 -->
+          <path d="M -38,-350 L -18,-392 M 16,-360 L 32,-388" stroke="#D86432" stroke-width="11" stroke-linecap="round" />
+          <path d="M -38,-350 L -18,-392 M 16,-360 L 32,-388" stroke="#221D1A" stroke-width="5" stroke-linecap="round" />
+          <!-- 围裙背后蝴蝶结系带 -->
+          <g transform="translate(68,-242)">
+            <path d="M -4,0 L 34,-18 C 44,-8 36,10 10,8 Z" fill="#D86432" stroke="#221D1A" stroke-width="7" stroke-linejoin="round" />
+            <path d="M 4,6 L 34,38 M 10,4 L 42,22" stroke="#221D1A" stroke-width="8" stroke-linecap="round" />
+            <path d="M 4,6 L 34,38 M 10,4 L 42,22" stroke="#D86432" stroke-width="3.5" stroke-linecap="round" />
+          </g>
+
+          <!-- 手臂与记录板（微动写字组） -->
+          <g id="clerk-arms" transform="translate(-4,-325)">
+            <!-- 手持记录板 -->
+            <g id="clipboard" transform="translate(-140,36) rotate(-14)">
+              <rect x="0" y="0" width="76" height="106" rx="7" fill="#FAF4E8" stroke="#221D1A" stroke-width="8" />
+              <!-- 夹子 -->
+              <rect x="20" y="-10" width="36" height="16" rx="4" fill="#6E6259" stroke="#221D1A" stroke-width="5" />
+              <!-- 纸上原有横线 -->
+              <line x1="16" y1="28" x2="58" y2="28" stroke="#9B8D7E" stroke-width="4" stroke-linecap="round" />
+              <line x1="16" y1="46" x2="54" y2="46" stroke="#9B8D7E" stroke-width="4" stroke-linecap="round" />
+              <!-- 动态写上的新笔记线条 -->
+              <line id="note-line-1" x1="16" y1="64" x2="16" y2="64" stroke="#C94A2F" stroke-width="5" stroke-linecap="round" />
+              <line id="note-line-2" x1="16" y1="82" x2="16" y2="82" stroke="#241E1A" stroke-width="4.5" stroke-linecap="round" />
+            </g>
+            <!-- 左前臂托板 + 右臂执笔 -->
+            <path d="M 28,24 C 24,92 -12,118 -86,86"
+                  fill="none" stroke="#221D1A" stroke-width="26" stroke-linecap="round" stroke-linejoin="round" />
+            <path d="M 28,24 C 24,92 -12,118 -86,86"
+                  fill="none" stroke="#EFE7DA" stroke-width="12" stroke-linecap="round" stroke-linejoin="round" />
+            <!-- 写字手微动 -->
+            <g id="clerk-pen-hand" transform="translate(-88,82)">
+              <circle cx="0" cy="0" r="15" fill="#EFE7DA" stroke="#221D1A" stroke-width="7" />
+              <line x1="-4" y1="-4" x2="-24" y2="-22" stroke="#221D1A" stroke-width="6" stroke-linecap="round" />
+            </g>
+          </g>
+
+          <!-- 店员头部（点头倾听动画） -->
+          <g id="clerk-head" transform="translate(-14,-472)">
+            <ellipse cx="0" cy="0" rx="88" ry="86" fill="#EFE7DA" stroke="#221D1A" stroke-width="14.5" />
+          </g>
+        </g>
+      </g>
+
+      <!-- 10. 前景左下木桌与两张圆凳（营造景深层次） -->
+      <g id="foreground-furniture" filter="url(#inkWobble)">
+        <!-- 桌腿与凳子投影 -->
+        <ellipse cx="145" cy="1592" rx="82" ry="18" fill="#8B7763" opacity="0.24" />
+        <ellipse cx="408" cy="1592" rx="82" ry="18" fill="#8B7763" opacity="0.24" />
+
+        <!-- 木桌 -->
+        <g id="cafe-table">
+          <!-- 桌腿 -->
+          <rect x="228" y="1352" width="22" height="270" rx="4" fill="#6E523A" stroke="#3F2E20" stroke-width="4" />
+          <rect x="28" y="1352" width="18" height="235" rx="4" fill="#7D5E44" stroke="#3F2E20" stroke-width="4" />
+          <!-- 桌面横档 -->
+          <rect x="0" y="1340" width="298" height="26" fill="#9C7550" stroke="#4F3A28" stroke-width="4" />
+          <!-- 桌面顶板 -->
+          <polygon points="0,1305 278,1305 316,1338 0,1338" fill="#D5B189" stroke="#5E442D" stroke-width="4.5" stroke-linejoin="round" />
+          <line x1="0" y1="1338" x2="314" y2="1338" stroke="#6E4E33" stroke-width="6" />
+        </g>
+
+        <!-- 左圆凳 -->
+        <g transform="translate(132,1430)">
+          <line x1="-46" y1="20" x2="-58" y2="176" stroke="#4A3525" stroke-width="11" stroke-linecap="round" />
+          <line x1="46" y1="20" x2="58" y2="176" stroke="#4A3525" stroke-width="11" stroke-linecap="round" />
+          <line x1="-4" y1="26" x2="-4" y2="190" stroke="#3A291C" stroke-width="12" stroke-linecap="round" />
+          <line x1="-50" y1="112" x2="50" y2="112" stroke="#4A3525" stroke-width="7" stroke-linecap="round" />
+          <!-- 凳面侧面与顶面 -->
+          <path d="M -72,0 L -72,22 C -72,38 72,38 72,22 L 72,0 Z" fill="#A6784B" stroke="#4A3525" stroke-width="5" />
+          <ellipse cx="0" cy="0" rx="72" ry="18" fill="#D9AB78" stroke="#4A3525" stroke-width="5" />
+        </g>
+
+        <!-- 右圆凳 -->
+        <g transform="translate(402,1430)">
+          <line x1="-46" y1="20" x2="-58" y2="176" stroke="#4A3525" stroke-width="11" stroke-linecap="round" />
+          <line x1="46" y1="20" x2="58" y2="176" stroke="#4A3525" stroke-width="11" stroke-linecap="round" />
+          <line x1="-4" y1="26" x2="-4" y2="190" stroke="#3A291C" stroke-width="12" stroke-linecap="round" />
+          <line x1="-50" y1="112" x2="50" y2="112" stroke="#4A3525" stroke-width="7" stroke-linecap="round" />
+          <path d="M -72,0 L -72,22 C -72,38 72,38 72,22 L 72,0 Z" fill="#A6784B" stroke="#4A3525" stroke-width="5" />
+          <ellipse cx="0" cy="0" rx="72" ry="18" fill="#D9AB78" stroke="#4A3525" stroke-width="5" />
+        </g>
+      </g>
+
+      <!-- 11. 飘浮的温暖微尘光点 -->
+      <g id="dust-motes" fill="#FFF7DE" opacity="0.65">
+        <circle id="mote1" cx="760" cy="560" r="4" />
+        <circle id="mote2" cx="890" cy="740" r="3.2" />
+        <circle id="mote3" cx="620" cy="690" r="3.5" />
+        <circle id="mote4" cx="510" cy="590" r="2.8" />
+        <circle id="mote5" cx="840" cy="940" r="3.6" />
+      </g>
+
+      <!-- 12. 老板对话气泡（带弹性弹出 + 逐字显现） -->
+      <g id="speech-bubble" transform="translate(215,520) scale(0) translate(-215,-520)" opacity="0">
+        <!-- 气泡主体 + 指向老板的三角尖角 -->
+        <path d="M 164,264 L 668,264 Q 688,264 688,284 L 688,480 Q 688,500 668,500 L 246,500 L 222,526 L 204,500 L 164,500 Q 144,500 144,480 L 144,284 Q 144,264 164,264 Z"
+              fill="#FBF5EB" stroke="#28221D" stroke-width="5" stroke-linejoin="round" filter="url(#softShadow)" />
+        <!-- 说话人小标签 -->
+        <text x="184" y="324" class="bubble-speaker">老板</text>
+        <!-- 台词第一行（逐字展开） -->
+        <text x="184" y="394" class="bubble-text" clip-path="url(#line1Clip)">多推推套餐，</text>
+        <!-- 台词第二行（逐字展开） -->
+        <text x="184" y="460" class="bubble-text" clip-path="url(#line2Clip)">别老让人点最便宜的。</text>
+      </g>
+    </g>
+
+    <!-- 全画面水彩纸张质感叠加层 -->
+    <rect x="0" y="0" width="1080" height="1920" filter="url(#paperGrain)" pointer-events="none" />
+  </svg>
+</div>
+
+<script>
+  // 自适应窗口预览缩放
+  function fitStage() {
+    const wrap = document.getElementById('stage-wrap');
+    const scale = Math.min(window.innerWidth / 1080, window.innerHeight / 1920);
+    wrap.style.transform = `scale(${scale})`;
+  }
+  window.addEventListener('resize', fitStage);
+  fitStage();
+
+  const DURATION = 4.5; // 4.5秒完整示范片段
+
+  const clamp01 = (x) => Math.max(0, Math.min(1, x));
+  const easeOutCubic = (t) => 1 - Math.pow(1 - clamp01(t), 3);
+  const easeInOutSine = (t) => -(Math.cos(Math.PI * clamp01(t)) - 1) / 2;
+  const easeOutBack = (t) => {
+    const c1 = 1.70158;
+    const c3 = c1 + 1;
+    const x = clamp01(t);
+    return 1 + c3 * Math.pow(x - 1, 3) + c1 * Math.pow(x - 1, 2);
+  };
+
+  const els = {
+    camera: document.getElementById('camera'),
+    lampGroup: document.getElementById('lamp-group'),
+    lampCone: document.getElementById('lamp-cone'),
+    lampHalo: document.getElementById('lamp-bulb-halo'),
+    bossBody: document.getElementById('boss-body'),
+    bossHead: document.getElementById('boss-head'),
+    bossArm: document.getElementById('boss-arm'),
+    glassGlint: document.getElementById('glass-glint'),
+    clerkBody: document.getElementById('clerk-body'),
+    clerkHead: document.getElementById('clerk-head'),
+    clerkArms: document.getElementById('clerk-arms'),
+    clerkPenHand: document.getElementById('clerk-pen-hand'),
+    note1: document.getElementById('note-line-1'),
+    note2: document.getElementById('note-line-2'),
+    bubble: document.getElementById('speech-bubble'),
+    line1Rect: document.getElementById('line1ClipRect'),
+    line2Rect: document.getElementById('line2ClipRect'),
+    motes: [
+      document.getElementById('mote1'),
+      document.getElementById('mote2'),
+      document.getElementById('mote3'),
+      document.getElementById('mote4'),
+      document.getElementById('mote5'),
+    ],
+  };
+
+  // 供确定性逐帧渲染与实时播放共用的状态函数
+  window.setTime = function setTime(t) {
+    const time = Math.max(0, Math.min(DURATION, t));
+
+    // 1. 温柔缓慢推镜（1.00 -> 1.032）
+    const camScale = 1 + 0.032 * easeInOutSine(time / DURATION);
+    const camY = -10 * easeInOutSine(time / DURATION);
+    els.camera.setAttribute('transform', `translate(540,${960 + camY}) scale(${camScale.toFixed(4)}) translate(-540,-960)`);
+
+    // 2. 吊灯轻摆 + 暖光呼吸
+    const lampAngle = Math.sin(time * 1.45) * 1.15;
+    const lampPulse = 0.88 + 0.12 * Math.sin(time * 2.6);
+    els.lampGroup.setAttribute('transform', `translate(485,430) rotate(${lampAngle.toFixed(2)})`);
+    els.lampCone.setAttribute('opacity', lampPulse.toFixed(3));
+    els.lampHalo.setAttribute('opacity', (0.76 + 0.18 * Math.sin(time * 3.1)).toFixed(3));
+
+    // 3. 老板动作：0.3s 抬手指点 -> 说话时有节奏点两下
+    const breathBoss = Math.sin(time * 2.2) * 2.5;
+    const leanForward = 8 * easeOutCubic((time - 0.25) / 0.65);
+    els.bossBody.setAttribute('transform', `translate(${leanForward.toFixed(2)},${breathBoss.toFixed(2)})`);
+
+    // 老板手臂抬起与两次强调轻点
+    const raise = easeOutBack((time - 0.25) / 0.55);
+    const tap1 = Math.sin(clamp01((time - 1.15) / 0.38) * Math.PI) * -9;
+    const tap2 = Math.sin(clamp01((time - 2.15) / 0.42) * Math.PI) * -11;
+    const armDeg = 28 * (1 - raise) + tap1 + tap2 + Math.sin(time * 2.5) * 1.2;
+    els.bossArm.setAttribute('transform', `translate(56,-120) rotate(${armDeg.toFixed(2)})`);
+
+    // 老板头部配合说话微倾
+    const headTalk =
+      -3.5 * easeOutCubic((time - 0.4) / 0.5) +
+      Math.sin(clamp01((time - 1.05) / 0.55) * Math.PI) * 3.2 +
+      Math.sin(clamp01((time - 2.05) / 0.65) * Math.PI) * 4.0;
+    els.bossHead.setAttribute('transform', `translate(-8,-265) rotate(${headTalk.toFixed(2)})`);
+    els.glassGlint.setAttribute('opacity', (0.45 + 0.45 * Math.sin(time * 2.8)).toFixed(2));
+
+    // 4. 气泡弹性弹出（0.55s - 1.0s）+ 逐字显现
+    const bPop = easeOutBack((time - 0.55) / 0.42);
+    const bOpacity = clamp01((time - 0.55) / 0.18);
+    const bScale = time < 0.55 ? 0 : Math.max(0, bPop);
+    const bFloat = Math.sin(time * 2.1) * 2.4;
+    els.bubble.setAttribute('opacity', bOpacity.toFixed(3));
+    els.bubble.setAttribute('transform', `translate(215,${(520 + bFloat).toFixed(2)}) scale(${bScale.toFixed(4)}) translate(-215,-520)`);
+
+    const l1 = easeOutCubic((time - 0.85) / 0.72);
+    const l2 = easeOutCubic((time - 1.62) / 1.05);
+    els.line1Rect.setAttribute('width', (l1 * 480).toFixed(1));
+    els.line2Rect.setAttribute('width', (l2 * 510).toFixed(1));
+
+    // 5. 店员倾听：轻微呼吸 + 两次自然点头 + 纸上速记
+    const breathClerk = Math.sin(time * 2.0 + 1.1) * 2.2;
+    els.clerkBody.setAttribute('transform', `translate(0,${breathClerk.toFixed(2)})`);
+
+    const nod1 = Math.sin(clamp01((time - 1.85) / 0.52) * Math.PI) * -9.5;
+    const nod2 = Math.sin(clamp01((time - 3.05) / 0.58) * Math.PI) * -11.5;
+    els.clerkHead.setAttribute('transform', `translate(-14,-472) rotate(${(nod1 + nod2).toFixed(2)})`);
+
+    // 记笔记手部微动（2.1s - 3.6s）
+    const writeActive = clamp01((time - 2.1) / 0.15) * (1 - clamp01((time - 3.6) / 0.2));
+    const penX = -88 + Math.sin(time * 18) * 5.5 * writeActive;
+    const penY = 82 + Math.cos(time * 14) * 3.5 * writeActive;
+    els.clerkPenHand.setAttribute('transform', `translate(${penX.toFixed(1)},${penY.toFixed(1)})`);
+
+    const n1 = clamp01((time - 2.2) / 0.65);
+    const n2 = clamp01((time - 2.95) / 0.65);
+    els.note1.setAttribute('x2', (16 + n1 * 42).toFixed(1));
+    els.note2.setAttribute('x2', (16 + n2 * 34).toFixed(1));
+
+    // 6. 阳光微尘缓缓上浮
+    els.motes.forEach((m, i) => {
+      const dx = Math.sin(time * (0.9 + i * 0.2) + i * 2) * 14;
+      const dy = -time * (12 + i * 3);
+      m.setAttribute('transform', `translate(${dx.toFixed(1)},${dy.toFixed(1)})`);
+    });
+  };
+
+  // 默认实时循环预览（除非渲染脚本通过 window.__MANUAL_RENDER__ 接管）
+  if (!window.__MANUAL_RENDER__) {
+    let start = null;
+    function tick(ts) {
+      if (!start) start = ts;
+      const elapsed = ((ts - start) / 1000) % DURATION;
+      window.setTime(elapsed);
+      requestAnimationFrame(tick);
+    }
+    requestAnimationFrame(tick);
+  }
+</script>
+</body>
+</html>

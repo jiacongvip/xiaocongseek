@@ -18,7 +18,7 @@ import {
   resolveEngineVenvDir,
   resolveEngineVenvPython,
 } from './platform.js'
-import { appendFileSync, existsSync, readFileSync, readdirSync, statSync } from 'node:fs'
+import { accessSync, appendFileSync, constants as fsConstants, existsSync, readFileSync, readdirSync, statSync, statfsSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -41,6 +41,9 @@ export type SetupKey =
   | 'fonts'
   | 'asr'
   | 'publish'
+  | 'publish_accounts'
+  | 'code_anim'
+  | 'gateway'
   | 'node'
   | 'data'
 
@@ -56,7 +59,23 @@ export type SetupItem = {
   /** 能自动装就给按钮名；不能自动装就给指引 */
   action?: string
   hint?: string
+  /** 所属插件/业务域 */
+  plugin?: string
+  /** 缺失时会受影响的具体工具或功能 */
+  affectsTools?: string[]
+  /** 是否存在自动兜底/降级机制 */
+  fallbackNote?: string
+  /** 数据盘剩余空间（GB，仅 data 项提供） */
+  freeDiskGb?: number
 }
+
+export type GatewayCheckInput = {
+  baseUrl?: string
+  hasToken?: boolean
+  detail?: string
+}
+
+const binaryExecCache = new Map<string, { ok: boolean; version: string; error?: string }>()
 
 function dirSize(path: string): number {
   let total = 0
@@ -173,26 +192,60 @@ function checkCrawler(): SetupItem {
   }
 }
 
+function verifyBinaryExecutable(binPath: string): { ok: boolean; version: string; error?: string } {
+  const cached = binaryExecCache.get(binPath)
+  if (cached) return cached
+  try {
+    const out = execFileSync(binPath, ['-version'], { encoding: 'utf8', timeout: 3000, stdio: ['ignore', 'pipe', 'pipe'] })
+    const firstLine = String(out || '').split('\n')[0]?.trim() || ''
+    const m = /version\s+([^\s]+)/i.exec(firstLine)
+    const res = { ok: true, version: m ? m[1] : 'ok' }
+    binaryExecCache.set(binPath, res)
+    return res
+  } catch (e: any) {
+    const msg = String(e?.message || e || '执行失败').slice(0, 80)
+    const res = { ok: false, version: '', error: msg }
+    binaryExecCache.set(binPath, res)
+    return res
+  }
+}
+
 function checkFfmpeg(): SetupItem {
   const bin = join(RUNTIME, 'bin')
   const ffmpegPath = findMediaTool(PLUGIN_ROOT, 'ffmpeg')
   const ffprobePath = findMediaTool(PLUGIN_ROOT, 'ffprobe')
-  const ok = !!ffmpegPath && !!ffprobePath
+  const filesExist = !!ffmpegPath && !!ffprobePath
+  const ffExec = ffmpegPath ? verifyBinaryExecutable(ffmpegPath) : { ok: false, version: '', error: '未找到 ffmpeg' }
+  const fpExec = ffprobePath ? verifyBinaryExecutable(ffprobePath) : { ok: false, version: '', error: '未找到 ffprobe' }
+  const ok = filesExist && ffExec.ok && fpExec.ok
   const inBundle = ok && ffmpegPath.startsWith(bin) && ffprobePath.startsWith(bin)
+  let detail = '缺 ffmpeg/ffprobe，导不出片'
+  let hint: string | undefined
+  if (ok) {
+    const verTag = ffExec.version && ffExec.version !== 'ok' ? ` · v${ffExec.version}` : ''
+    detail = inBundle
+      ? `已随包并验证可执行（vendor/runtime/bin${verTag}）`
+      : `已验证可执行（${ffmpegPath}${verTag}）`
+  } else if (filesExist) {
+    detail = `文件存在但无法运行（${!ffExec.ok ? `ffmpeg: ${ffExec.error}` : `ffprobe: ${fpExec.error}`}）`
+    hint = process.platform === 'darwin'
+      ? '可能被 macOS 安全隔离，请重新解压完整包或在终端解除隔离属性'
+      : '二进制文件损坏或权限不足，请重新安装 FFmpeg'
+  } else {
+    hint = process.platform === 'win32'
+      ? '在 Windows 终端执行 winget install Gyan.FFmpeg 或重新用 build-win.ps1 打包即可随包内置'
+      : '安装包不完整，需要重新解压完整包'
+  }
   return {
     key: 'ffmpeg',
     label: 'ffmpeg / ffprobe',
     ok,
     blocking: true,
-    detail: inBundle
-      ? '已随包在（vendor/runtime/bin）'
-      : ok
-        ? `已就绪（${ffmpegPath}）`
-        : '缺 ffmpeg/ffprobe，导不出片',
+    detail,
     sizeHint: '约 95MB',
-    hint: ok ? undefined : (process.platform === 'win32'
-      ? '在 Windows 终端执行 winget install Gyan.FFmpeg 或重新用 build-win.ps1 打包即可随包内置'
-      : '安装包不完整，需要重新解压完整包'),
+    hint,
+    plugin: '剪辑台 / 原子工具层',
+    affectsTools: ['video.probe', 'video.analyze', 'video.extract_frame', 'audio.mix', '成片导出'],
   }
 }
 
@@ -235,18 +288,33 @@ function checkFonts(): SetupItem {
   }
 }
 
-function checkAsr(): SetupItem {
+function checkAsr(engineRoot = XIAOCONGCUT): SetupItem {
   const dir = join(CACHE, 'asr-models')
-  const ok = hasModelBin(dir)
+  const py = resolveEngineVenvPython(engineRoot || XIAOCONGCUT)
+  const depOk = existsSync(py) && pyImportOk(py, 'faster_whisper')
+  const modelOk = hasModelBin(dir)
+  const ok = depOk && modelOk
+  const detail = ok
+    ? '已就绪（faster-whisper 依赖与本地模型均已到位）'
+    : modelOk && !depOk
+      ? '模型已在本地，但引擎虚拟环境缺少 faster-whisper 依赖'
+      : depOk && !modelOk
+        ? 'faster-whisper 依赖已装，本地语音模型尚未下载'
+        : '缺少 faster-whisper 依赖与本地语音模型（影响口播转写与扒同款拆解）'
+  const hint = ok
+    ? undefined
+    : modelOk && !depOk
+      ? '点「安装」自动补装 faster-whisper 依赖（模型已缓存，无需重新下载）'
+      : '提前在这里下好，语音转字幕与扒同款拆解就不用等'
   return {
     key: 'asr',
     label: '语音转字幕模型',
     ok,
     blocking: false,
-    detail: ok ? '模型已在本地' : '首次点「语音转字幕」会自动下载',
-    sizeHint: '约 480MB（按需）',
+    detail,
+    sizeHint: modelOk && !depOk ? '约 80MB（仅补依赖）' : '约 480MB（按需）',
     action: ok ? undefined : 'asr',
-    hint: ok ? undefined : '提前在这里下好，剪辑时就不等',
+    hint,
   }
 }
 
@@ -321,27 +389,276 @@ function checkPublish(): SetupItem {
   }
 }
 
-function checkData(): SetupItem {
-  const dir = join(homedir(), '.dsh')
-  const ok = existsSync(dir)
-  let writable = false
-  if (ok) {
-    try {
-      statSync(dir)
-      writable = true
-    } catch { /* ignore */ }
-  }
+function checkCodeAnim(): SetupItem {
+  const pubReady = checkPublish().ok
+  const mcReady = diagnoseMcEnv().ready
+  const ok = pubReady || mcReady
+  const source = pubReady
+    ? '复用发布运行时 Chromium'
+    : mcReady
+      ? '复用采集运行时 Chromium'
+      : ''
   return {
-    key: 'data',
-    label: '数据目录',
+    key: 'code_anim',
+    label: '代码动画渲染器',
     ok,
     blocking: false,
-    detail: ok ? dir : '还没建（首次保存工程时自动创建）',
-    hint: ok ? undefined : undefined,
+    detail: ok ? `已就绪（${source}）` : '缺少无头浏览器，342 套代码动效 / 动态分镜无法渲染录帧',
+    sizeHint: '约 300MB（复用发布/采集环境免重复下载）',
+    action: ok ? undefined : 'publish',
+    hint: ok ? undefined : '点「安装发布运行时」或「安装采集环境」即可自动获得 Chromium 渲染内核',
+    plugin: '工作台（代码动画 / 动态分镜）',
+    affectsTools: ['dh_render(code_anim)', '快速构建·动态分镜路线'],
+    fallbackNote: '缺失时快速构建可改选口播/混剪路线，但代码动效不可用',
   }
 }
 
-export function setupStatus(opts?: { engineRoot?: string }): {
+function checkGateway(gateway?: GatewayCheckInput): SetupItem {
+  const baseUrl = String(gateway?.baseUrl || '').trim()
+  const hasToken = gateway?.hasToken
+  const configured = Boolean(baseUrl) && (hasToken === undefined ? true : Boolean(hasToken))
+  let detail = ''
+  if (!gateway) {
+    detail = '未传入网关配置（将在调用云端工具时实时校验）'
+  } else if (configured) {
+    detail = gateway.detail || `已配置（${baseUrl}${hasToken ? ' · 令牌已就绪' : ''}）`
+  } else if (!baseUrl) {
+    detail = '尚未配置 XiaocongAPI 网关地址，数字人/配音/AI封面不可用'
+  } else {
+    detail = `已填网关（${baseUrl}）但尚未登录或未配置令牌`
+  }
+  const ok = gateway ? configured : true
+  return {
+    key: 'gateway',
+    label: '云端 AI 网关与令牌',
+    ok,
+    blocking: false,
+    detail,
+    hint: ok ? undefined : '请打开「设置 → 账号与网关」登录小葱账号或填入有效的 XiaocongAPI 令牌',
+    plugin: '工作台 / 原子工具层（云端能力）',
+    affectsTools: ['audio.tts', 'image.cover', '数字人口播', 'AI 导演写脚本'],
+    fallbackNote: 'image.cover 在网关不可用时会自动降级为本地视频截帧；本地剪辑与 video.analyze 不受影响',
+  }
+}
+
+function checkData(): SetupItem {
+  const dir = join(homedir(), '.dsh')
+  const exists = existsSync(dir)
+  const probeTarget = exists ? dir : homedir()
+  let writable = false
+  try {
+    accessSync(probeTarget, fsConstants.W_OK)
+    writable = true
+  } catch { /* ignore */ }
+
+  let freeDiskGb: number | undefined
+  try {
+    const fsInfo = statfsSync(probeTarget)
+    const freeBytes = Number(fsInfo.bavail) * Number(fsInfo.bsize)
+    if (Number.isFinite(freeBytes) && freeBytes >= 0) {
+      freeDiskGb = Math.round((freeBytes / (1024 ** 3)) * 10) / 10
+    }
+  } catch { /* ignore */ }
+
+  const lowDisk = freeDiskGb !== undefined && freeDiskGb < 2.0
+  const ok = writable && !lowDisk
+  const diskLabel = freeDiskGb !== undefined ? ` · 剩余 ${freeDiskGb} GB` : ''
+  let detail = exists ? `${dir}${diskLabel}` : `首次保存自动创建（${dir}${diskLabel}）`
+  let hint: string | undefined
+  if (!writable) {
+    detail = `目录无写入权限：${probeTarget}`
+    hint = '请检查当前系统用户对 ~/.dsh 目录的读写权限，否则无法保存工程与导出视频'
+  } else if (lowDisk) {
+    detail = `磁盘剩余空间仅 ${freeDiskGb} GB（商用导出建议 ≥ 2 GB）`
+    hint = '请先清理磁盘或缓存（~/.xiaocongcut/cache），避免导出 0 字节坏片'
+  }
+  return {
+    key: 'data',
+    label: '数据目录与磁盘空间',
+    ok,
+    blocking: !writable || lowDisk,
+    detail,
+    hint,
+    freeDiskGb,
+    plugin: '全局（工作台 / 剪辑台 / 发布插件）',
+    affectsTools: ['工程存档', '成片导出', '工具层日志', '全部写入类工具'],
+  }
+}
+
+const ITEM_METADATA: Partial<Record<SetupKey, { plugin: string; affectsTools: string[]; fallbackNote?: string }>> = {
+  node: {
+    plugin: '全局运行时',
+    affectsTools: ['插件宿主', '工作台后端', '剪辑台后端'],
+  },
+  runtime: {
+    plugin: '剪辑台 / 采集 / 发布',
+    affectsTools: ['渲染引擎', 'video.transcribe', '热榜采集', '多平台发布'],
+  },
+  engine: {
+    plugin: '剪辑台 / 原子工具层',
+    affectsTools: ['video.transcribe', '剪映草稿', '配方出片', '花字渲染'],
+    fallbackNote: '离线时 video.analyze 仍可完成画面/节奏/配色拆解（仅口播转写降级）',
+  },
+  fonts: {
+    plugin: '剪辑台 / 代码动画',
+    affectsTools: ['花字字幕', '动态分镜排版'],
+    fallbackNote: '缺失时自动回退系统默认字体',
+  },
+  crawler: {
+    plugin: '工作台（热点与素材采集）',
+    affectsTools: ['抖音热点中心', '关键词采集', '评论词云', '链接下素材'],
+  },
+  asr: {
+    plugin: '剪辑台 / 原子工具层',
+    affectsTools: ['video.transcribe', 'video.analyze(口播层)', '自动加字幕'],
+    fallbackNote: '缺失时 video.analyze 自动降级保留画面、切镜节奏与主色板拆解',
+  },
+  publish: {
+    plugin: '发布插件（publish-studio）',
+    affectsTools: ['抖音/小红书/视频号扫码授权', '一键自动发布', '评论巡检'],
+  },
+}
+
+function enrichItem(item: SetupItem): SetupItem {
+  const meta = ITEM_METADATA[item.key]
+  if (!meta) return item
+  return {
+    ...item,
+    plugin: item.plugin || meta.plugin,
+    affectsTools: item.affectsTools || meta.affectsTools,
+    fallbackNote: item.fallbackNote || meta.fallbackNote,
+  }
+}
+
+function checkPublishAccounts(): SetupItem {
+  const publishSpacesRoot = join(homedir(), '.dsh', 'publish-studio', 'spaces')
+  const platformNames: Record<string, string> = {
+    douyin: '抖音',
+    xiaohongshu: '小红书',
+    tencent: '视频号',
+    kuaishou: '快手',
+    bilibili: 'B站',
+    weibo: '微博',
+    wechat_official: '公众号',
+  }
+
+  let totalEnabled = 0
+  let validCount = 0
+  const expiredLabels: string[] = []
+  const validPlatforms = new Set<string>()
+  const pendingLabels: string[] = []
+  const nowSec = Math.floor(Date.now() / 1000)
+
+  if (existsSync(publishSpacesRoot)) {
+    let spaceDirs: string[] = []
+    try {
+      spaceDirs = readdirSync(publishSpacesRoot)
+    } catch { /* ignore */ }
+    for (const sp of spaceDirs) {
+      const accFile = join(publishSpacesRoot, sp, 'accounts.json')
+      if (!existsSync(accFile)) continue
+      try {
+        const raw = JSON.parse(readFileSync(accFile, 'utf8')) as {
+          bindings?: Array<{
+            id?: string
+            platform?: string
+            label?: string
+            nickname?: string
+            enabled?: boolean
+            status?: string
+            hasCredentialFile?: boolean
+          }>
+          secrets?: Record<string, string>
+        }
+        const bindings = Array.isArray(raw.bindings) ? raw.bindings : []
+        const secrets = raw.secrets && typeof raw.secrets === 'object' ? raw.secrets : {}
+        const accountFilesDir = join(publishSpacesRoot, sp, 'account-files')
+        for (const b of bindings) {
+          if (!b || b.enabled === false) continue
+          totalEnabled += 1
+          const plat = String(b.platform || 'unknown')
+          const platZh = platformNames[plat] || plat
+          const tag = `${platZh}${b.nickname || b.label ? `(${b.nickname || b.label})` : ''}`
+          const status = String(b.status || 'unconfigured')
+          const secretName = b.id ? secrets[b.id] : ''
+          const credPath = secretName && !secretName.includes('/') && !secretName.includes('..')
+            ? join(accountFilesDir, secretName)
+            : ''
+          const credExists = Boolean(credPath && existsSync(credPath))
+
+          if (status === 'expired' || status === 'invalid' || status === 'failed') {
+            expiredLabels.push(tag)
+            continue
+          }
+          if (status === 'authorized' || status === 'ready') {
+            if (!b.hasCredentialFile || !credExists) {
+              expiredLabels.push(`${tag}[凭据缺失]`)
+              continue
+            }
+            let allCookiesExpired = false
+            try {
+              const st = statSync(credPath)
+              if (st.size < 16) {
+                allCookiesExpired = true
+              } else {
+                const state = JSON.parse(readFileSync(credPath, 'utf8')) as { cookies?: Array<{ expires?: number }> }
+                if (Array.isArray(state.cookies) && state.cookies.length > 0) {
+                  const timed = state.cookies.filter((c) => typeof c?.expires === 'number' && c.expires > 0)
+                  if (timed.length > 0 && timed.every((c) => (c.expires as number) < nowSec)) {
+                    allCookiesExpired = true
+                  }
+                }
+              }
+            } catch {
+              allCookiesExpired = true
+            }
+            if (allCookiesExpired) {
+              expiredLabels.push(`${tag}[Cookie过期]`)
+            } else {
+              validCount += 1
+              validPlatforms.add(platZh)
+            }
+            continue
+          }
+          pendingLabels.push(tag)
+        }
+      } catch { /* ignore corrupt space file */ }
+    }
+  }
+
+  if (totalEnabled === 0) {
+    return {
+      key: 'publish_accounts',
+      label: '发布平台账号登录态',
+      ok: true,
+      blocking: false,
+      detail: '暂未绑定发布平台账号（需要自动发布时再前往发布中心扫码绑定）',
+      plugin: '发布插件（publish-studio）',
+      affectsTools: ['一键自动发布', '定时排期发布', 'research.crawl(关键词搜索)'],
+      fallbackNote: '未绑定账号不影响本地剪片与导出',
+    }
+  }
+
+  const ok = expiredLabels.length === 0
+  const platSummary = Array.from(validPlatforms).join(' / ')
+  const detail = ok
+    ? `已就绪（${validCount}/${totalEnabled} 个平台账号登录态有效${platSummary ? `：${platSummary}` : ''}${pendingLabels.length ? `；${pendingLabels.length} 个待扫码` : ''}）`
+    : `${expiredLabels.length}/${totalEnabled} 个平台账号登录态已过期或凭据缺失：${expiredLabels.slice(0, 4).join('、')}`
+
+  return {
+    key: 'publish_accounts',
+    label: '发布平台账号登录态',
+    ok,
+    blocking: false,
+    detail,
+    hint: ok ? undefined : '请打开工作台「发布中心 → 平台账号」重新扫码授权，避免定时发布或关键词采集失败',
+    plugin: '发布插件（publish-studio）',
+    affectsTools: ['一键自动发布', '定时排期发布', '评论巡检', 'research.crawl(关键词搜索)'],
+    fallbackNote: '账号过期时仍可本地出片和手动导出，仅自动发布需重扫授权',
+  }
+}
+
+export function setupStatus(opts?: { engineRoot?: string; gateway?: GatewayCheckInput }): {
   items: SetupItem[]
   okCount: number
   total: number
@@ -357,10 +674,13 @@ export function setupStatus(opts?: { engineRoot?: string }): {
     checkFfmpeg(),
     checkFonts(),
     checkCrawler(),
-    checkAsr(),
+    checkAsr(engineRoot),
     checkPublish(),
+    checkPublishAccounts(),
+    checkCodeAnim(),
+    checkGateway(opts?.gateway),
     checkData(),
-  ]
+  ].map(enrichItem)
   const missing = items.filter((i) => !i.ok).map((i) => i.key)
   const blockingMissing = items.filter((i) => !i.ok && i.blocking).map((i) => i.key)
   return {
@@ -371,6 +691,61 @@ export function setupStatus(opts?: { engineRoot?: string }): {
     missing,
     blockingMissing,
   }
+}
+
+/** 商用在线探活：复用宿主已注入的探测回调，真实检测本地剪辑引擎与云端网关连通性 */
+export async function probeLiveEnvironment(opts?: {
+  probeEngine?: () => Promise<{ ok: boolean; status?: number; detail?: string }>
+  probeGateway?: () => Promise<{ ok: boolean; status?: number; detail?: string }>
+}): Promise<{
+  engineAlive: { ok: boolean; status?: number; detail: string; ms: number }
+  gatewayReachable: { ok: boolean; status?: number; detail: string; ms: number }
+}> {
+  const tEngine = Date.now()
+  let engineAlive: { ok: boolean; status?: number; detail: string; ms: number }
+  if (!opts?.probeEngine) {
+    engineAlive = { ok: false, detail: '未注入本地引擎探活回调', ms: 0 }
+  } else {
+    try {
+      const r = await opts.probeEngine()
+      engineAlive = {
+        ok: r.ok,
+        status: r.status,
+        detail: r.detail || (r.ok ? '本地引擎在线' : '本地引擎未启动（首次调用自动拉起）'),
+        ms: Date.now() - tEngine,
+      }
+    } catch (e: any) {
+      engineAlive = {
+        ok: false,
+        detail: String(e?.message || '本地引擎未响应').slice(0, 80),
+        ms: Date.now() - tEngine,
+      }
+    }
+  }
+
+  const tGw = Date.now()
+  let gatewayReachable: { ok: boolean; status?: number; detail: string; ms: number }
+  if (!opts?.probeGateway) {
+    gatewayReachable = { ok: false, detail: '未注入云端网关探活回调', ms: 0 }
+  } else {
+    try {
+      const r = await opts.probeGateway()
+      gatewayReachable = {
+        ok: r.ok,
+        status: r.status,
+        detail: r.detail || (r.ok ? '云端网关连通正常' : '云端网关不可达或令牌无效'),
+        ms: Date.now() - tGw,
+      }
+    } catch (e: any) {
+      gatewayReachable = {
+        ok: false,
+        detail: String(e?.message || '云端网关连接失败').slice(0, 80),
+        ms: Date.now() - tGw,
+      }
+    }
+  }
+
+  return { engineAlive, gatewayReachable }
 }
 
 /** 安装产物占用（让「准备」页能显示总占用） */
@@ -792,4 +1167,502 @@ export async function installAsrModel(
   }
   updateSetupProgress('asr', { running: false, percent: 100, kind: 'done', stage: '模型已下载就绪', detail: `语音转字幕模型（${model}）已就绪` })
   return { success: true, detail: `语音转字幕模型（${model}）已下载就绪` }
+}
+
+export type EnvComponentGuide = {
+  key: SetupKey
+  label: string
+  ok: boolean
+  blocking: boolean
+  sizeHint?: string
+  currentStatus: string
+  hint?: string
+  targetPaths: string[]
+  verifyCommand: string
+  autoInstall: {
+    supported: boolean
+    httpApi?: { method: 'POST'; path: string; body: Record<string, unknown> }
+    mcpTool?: string
+    inAppTool?: string
+    note?: string
+  }
+  manualInstallCommands: string[]
+  troubleshooting: string[]
+}
+
+export type EnvInstallGuideResult = {
+  generatedAt: string
+  machine: {
+    platform: NodeJS.Platform
+    arch: string
+    isWindows: boolean
+    isMac: boolean
+    nodeVersion: string
+    nodeExecPath: string
+    homeDir: string
+    pluginRoot: string
+    vendorDir: string
+    runtimeDir: string
+    engineRoot: string
+    engineVenvDir: string
+    engineVenvPython: string
+    crawlerCodeDir: string
+    crawlerVenvDir: string
+    crawlerVenvPython: string
+    ffmpegTargetDir: string
+    ffmpegFound: string | null
+    ffprobeFound: string | null
+    bundledPython: string | null
+    systemPython: string | null
+    asrModelCacheDir: string
+    publishRuntimeDir: string
+    dataDir: string
+    fontsDirs: string[]
+  }
+  endpoints: {
+    baseUrl: string
+    mcpUrl: string
+    installGuideHttp: string
+    setupStatusHttp: string
+    setupInstallHttp: string
+    mcpTools: string[]
+    inAppTools: string[]
+  }
+  summary: {
+    ready: boolean
+    okCount: number
+    total: number
+    blockingMissing: SetupKey[]
+    optionalMissing: SetupKey[]
+    footprint: ReturnType<typeof setupFootprint>
+  }
+  components: EnvComponentGuide[]
+  inAppPrompt: string
+  externalPrompt: string
+  aiPrompt: string
+}
+
+/**
+ * 生成本机运行环境安装/排障说明书（结构化 JSON + 直接可用的 AI 提示词）。
+ * 供软件内 AI 对话、外部 MCP（豆包 / WorkBuddy / Claude Code / Cursor）和前端一键复制共用。
+ */
+export function buildEnvInstallGuide(opts?: {
+  engineRoot?: string
+  baseUrl?: string
+  mcpUrl?: string
+}): EnvInstallGuideResult {
+  const isWin = process.platform === 'win32'
+  const isMac = process.platform === 'darwin'
+  const home = homedir()
+  const root = opts?.engineRoot || XIAOCONGCUT
+  const st = setupStatus({ engineRoot: root })
+  const footprint = setupFootprint({ engineRoot: root })
+
+  const engineVenvDir = resolveEngineVenvDir(root)
+  const engineVenvPython = resolveEngineVenvPython(root)
+  const crawlerVenvDir = join(VENDOR, 'venv')
+  const crawlerVenvPython = isWin
+    ? join(crawlerVenvDir, 'Scripts', 'python.exe')
+    : join(crawlerVenvDir, 'bin', 'python')
+  const ffmpegTargetDir = join(RUNTIME, 'bin')
+  const ffmpegFound = findMediaTool(PLUGIN_ROOT, 'ffmpeg') || null
+  const ffprobeFound = findMediaTool(PLUGIN_ROOT, 'ffprobe') || null
+  const bundledPython = findBundledPython(PLUGIN_ROOT) || null
+  const systemPython = findUsableSystemPython() || null
+  const asrModelCacheDir = join(CACHE, 'asr-models')
+  const publishRuntimeDir = process.env.PUBLISH_STUDIO_RUNTIME_ROOT || join(home, '.dsh', 'publish-studio', 'runtime')
+  const publishEnsureScript = [
+    join(PLUGIN_ROOT, 'publish-studio', 'publishing', 'ensure_runtime.py'),
+    join(PLUGIN_ROOT, '..', 'publish-studio', 'publishing', 'ensure_runtime.py'),
+  ].find((p) => existsSync(p)) || join(PLUGIN_ROOT, 'publish-studio', 'publishing', 'ensure_runtime.py')
+  const dataDir = join(home, '.dsh')
+  const fontsDirs = [
+    join(root, 'fonts'),
+    join(PLUGIN_ROOT, 'assets', 'fonts'),
+    join(home, '.xiaocongcut', 'fonts'),
+  ]
+  const nodeTargetDir = join(home, '.dsh', 'runtime', 'node')
+  const nodeInstallScript = [
+    resolve(PLUGIN_ROOT, 'scripts', 'install-node.sh'),
+    resolve(PLUGIN_ROOT, '..', 'scripts', 'install-node.sh'),
+  ].find((p) => existsSync(p)) || join(PLUGIN_ROOT, 'scripts', 'install-node.sh')
+
+  const mcpPort = (process.env.XIAOCONG_MCP_PORT || '18846').trim() || '18846'
+  const mcpUrl = (opts?.mcpUrl || '').trim() || `http://127.0.0.1:${mcpPort}/api/v1/mcp`
+  const baseUrl = (opts?.baseUrl || '').trim().replace(/\/+$/, '')
+  const pyBase = bundledPython || systemPython || (isWin ? 'python' : 'python3')
+  const q = (p: string) => JSON.stringify(p)
+
+  const byKey = new Map<SetupKey, SetupItem>(st.items.map((it) => [it.key, it]))
+  const itemOf = (k: SetupKey): SetupItem => byKey.get(k) || {
+    key: k, label: k, ok: false, blocking: false, detail: '未知状态',
+  }
+
+  const components: EnvComponentGuide[] = [
+    {
+      key: 'node',
+      label: itemOf('node').label,
+      ok: itemOf('node').ok,
+      blocking: itemOf('node').blocking,
+      sizeHint: itemOf('node').sizeHint,
+      currentStatus: itemOf('node').detail,
+      hint: itemOf('node').hint,
+      targetPaths: [nodeTargetDir, join(RUNTIME, 'node')],
+      verifyCommand: isWin
+        ? `"${join(nodeTargetDir, 'node.exe')}" -v || node -v`
+        : `"${join(nodeTargetDir, 'bin', 'node')}" -v || node -v`,
+      autoInstall: {
+        supported: true,
+        httpApi: { method: 'POST', path: '/digital-human-studio/setup/install', body: { key: 'node' } },
+        mcpTool: 'xiaocong_setup_install',
+        inAppTool: 'dh_setup_install',
+      },
+      manualInstallCommands: isWin
+        ? [
+            'winget install OpenJS.NodeJS.LTS',
+            `# 或手动下载 Node 22+ win-x64.zip 解压到 ${nodeTargetDir}（确保存在 node.exe）`,
+          ]
+        : [
+            `bash ${q(nodeInstallScript)}`,
+            isMac ? 'brew install node@22' : '# 或从 https://npmmirror.com/mirrors/node/ 下载 Node 22+ 解压到 ~/.dsh/runtime/node',
+          ],
+      troubleshooting: [
+        '要求 Node.js >= 22.0.0；安装到 ~/.dsh/runtime/node 后需完全退出并重启 Xiaocongseek 生效。',
+        '若官网 nodejs.org 下载慢或超时，改用国内镜像 https://npmmirror.com/mirrors/node/。',
+      ],
+    },
+    {
+      key: 'runtime',
+      label: itemOf('runtime').label,
+      ok: itemOf('runtime').ok,
+      blocking: itemOf('runtime').blocking,
+      sizeHint: itemOf('runtime').sizeHint,
+      currentStatus: itemOf('runtime').detail,
+      hint: itemOf('runtime').hint,
+      targetPaths: [RUNTIME, ...(bundledPython ? [bundledPython] : []), ...(systemPython ? [systemPython] : [])],
+      verifyCommand: `${q(pyBase)} --version && ${q(pyBase)} -m venv --help`,
+      autoInstall: {
+        supported: false,
+        note: 'Python 解释器由安装包内置或通过系统包管理器安装（需要 Python 3.11+ 且含 venv 模块）。',
+      },
+      manualInstallCommands: isWin
+        ? ['winget install Python.Python.3.12']
+        : isMac
+          ? ['brew install python@3.12']
+          : ['sudo apt-get update && sudo apt-get install -y python3.12 python3.12-venv'],
+      troubleshooting: [
+        '优先使用软件内置的 cpython（vendor/runtime/cpython-*）；若缺失或架构不匹配（如 Intel Mac 误装 arm64 包），请安装与本机架构一致的 Python 3.11/3.12。',
+        'Windows 安装 Python 时务必勾选 "Add python.exe to PATH"。',
+      ],
+    },
+    {
+      key: 'engine',
+      label: itemOf('engine').label,
+      ok: itemOf('engine').ok,
+      blocking: itemOf('engine').blocking,
+      sizeHint: itemOf('engine').sizeHint,
+      currentStatus: itemOf('engine').detail,
+      hint: itemOf('engine').hint,
+      targetPaths: [root, engineVenvDir, engineVenvPython, join(root, 'requirements.txt')],
+      verifyCommand: `${q(engineVenvPython)} -c "import flask, imageio, psutil, requests; print('ENGINE_OK')"`,
+      autoInstall: {
+        supported: true,
+        httpApi: { method: 'POST', path: '/digital-human-studio/setup/install', body: { key: 'engine' } },
+        mcpTool: 'xiaocong_setup_install',
+        inAppTool: 'dh_setup_install',
+      },
+      manualInstallCommands: [
+        `${q(pyBase)} -m venv ${q(engineVenvDir)}`,
+        `${q(engineVenvPython)} -m pip install --upgrade pip -i https://pypi.tuna.tsinghua.edu.cn/simple`,
+        `${q(engineVenvPython)} -m pip install -r ${q(join(root, 'requirements.txt'))} -i https://pypi.tuna.tsinghua.edu.cn/simple`,
+      ],
+      troubleshooting: [
+        '若 pip 报 ProxyError / SSLError / ConnectionError，请临时清空 HTTP_PROXY/HTTPS_PROXY/ALL_PROXY 后重试，或换阿里源 https://mirrors.aliyun.com/pypi/simple/。',
+        '若虚拟环境已损坏（如拷贝自其他路径或权限错误），先删除 engineVenvDir 再重新 python -m venv 创建。',
+        '若某些包缺少当前平台 wheel，确认 Python 版本为 3.11 或 3.12（避免 3.13/3.14 导致老包需本地编译）。',
+      ],
+    },
+    {
+      key: 'ffmpeg',
+      label: itemOf('ffmpeg').label,
+      ok: itemOf('ffmpeg').ok,
+      blocking: itemOf('ffmpeg').blocking,
+      sizeHint: itemOf('ffmpeg').sizeHint,
+      currentStatus: itemOf('ffmpeg').detail,
+      hint: itemOf('ffmpeg').hint,
+      targetPaths: [
+        ffmpegTargetDir,
+        ...(ffmpegFound ? [ffmpegFound] : []),
+        ...(ffprobeFound ? [ffprobeFound] : []),
+      ],
+      verifyCommand: 'ffmpeg -version && ffprobe -version',
+      autoInstall: {
+        supported: false,
+        note: 'ffmpeg/ffprobe 通常随包附带在 vendor/runtime/bin，如缺失或架构不兼容可通过系统包管理器安装或放入该目录。',
+      },
+      manualInstallCommands: isWin
+        ? [
+            'winget install Gyan.FFmpeg',
+            `# 或将 ffmpeg.exe / ffprobe.exe 放入 ${ffmpegTargetDir}`,
+          ]
+        : isMac
+          ? [
+              'brew install ffmpeg',
+              `# 或将对应架构的 ffmpeg / ffprobe 可执行文件放入 ${ffmpegTargetDir} 并执行 chmod +x`,
+            ]
+          : ['sudo apt-get update && sudo apt-get install -y ffmpeg'],
+      troubleshooting: [
+        'macOS 报 Bad CPU type 或 Killed: 9 通常是 arm64/x86_64 架构不匹配或隔离属性（quarantine）导致，执行 xattr -dr com.apple.quarantine 后重试，或直接 brew install ffmpeg。',
+        '必须同时具备 ffmpeg 和 ffprobe 两个可执行文件。',
+      ],
+    },
+    {
+      key: 'fonts',
+      label: itemOf('fonts').label,
+      ok: itemOf('fonts').ok,
+      blocking: itemOf('fonts').blocking,
+      sizeHint: itemOf('fonts').sizeHint,
+      currentStatus: itemOf('fonts').detail,
+      hint: itemOf('fonts').hint,
+      targetPaths: fontsDirs,
+      verifyCommand: isWin
+        ? `dir ${q(fontsDirs[0])}`
+        : `ls -la ${q(fontsDirs[0])} ${q(fontsDirs[2])}`,
+      autoInstall: {
+        supported: true,
+        httpApi: { method: 'POST', path: '/digital-human-studio/fonts/install', body: { file: '<font_filename_from_fonts_api>' } },
+        mcpTool: 'xiaocong_fonts_install',
+        note: '基础中文字体已随包内置；如需扩展花字字体，可先查 GET /digital-human-studio/fonts 再按文件名下载，或直接把 .ttf/.otf 放进 ~/.xiaocongcut/fonts。',
+      },
+      manualInstallCommands: [
+        `# 将 .ttf / .otf 字体文件放入 ${fontsDirs[2]} 即可被剪辑引擎自动识别`,
+      ],
+      troubleshooting: [
+        '若在线下载扩展字体失败，可直接把客户本地或网盘下载的 .ttf/.otf 字体复制到 ~/.xiaocongcut/fonts 目录。',
+      ],
+    },
+    {
+      key: 'crawler',
+      label: itemOf('crawler').label,
+      ok: itemOf('crawler').ok,
+      blocking: itemOf('crawler').blocking,
+      sizeHint: itemOf('crawler').sizeHint,
+      currentStatus: itemOf('crawler').detail,
+      hint: itemOf('crawler').hint,
+      targetPaths: [CRAWL, crawlerVenvDir, crawlerVenvPython, join(CRAWL, 'requirements.txt')],
+      verifyCommand: `${q(crawlerVenvPython)} -c "import httpx, playwright, pydantic, sqlalchemy, parsel, tenacity, typer; print('CRAWLER_OK')"`,
+      autoInstall: {
+        supported: true,
+        httpApi: { method: 'POST', path: '/digital-human-studio/setup/install', body: { key: 'crawler' } },
+        mcpTool: 'xiaocong_setup_install',
+        inAppTool: 'dh_setup_install',
+      },
+      manualInstallCommands: [
+        `${q(pyBase)} -m venv ${q(crawlerVenvDir)}`,
+        `${q(crawlerVenvPython)} -m pip install -r ${q(join(CRAWL, 'requirements.txt'))} -i https://pypi.tuna.tsinghua.edu.cn/simple`,
+        isWin
+          ? `set PLAYWRIGHT_DOWNLOAD_HOST=https://npmmirror.com/mirrors/playwright && ${q(crawlerVenvPython)} -m playwright install chromium`
+          : `PLAYWRIGHT_DOWNLOAD_HOST=https://npmmirror.com/mirrors/playwright ${q(crawlerVenvPython)} -m playwright install chromium`,
+      ],
+      troubleshooting: [
+        '安装 Playwright Chromium 需要至少 1.5GB 可用磁盘空间。',
+        '若 Chromium 下载慢或断开，设置环境变量 PLAYWRIGHT_DOWNLOAD_HOST=https://npmmirror.com/mirrors/playwright 后重跑 playwright install chromium。',
+        '若已有本地 Chrome/Edge 但无法下载 Chromium，可排查网络代理并清理 ~/.cache/ms-playwright（或 %LOCALAPPDATA%\\ms-playwright）后重试。',
+      ],
+    },
+    {
+      key: 'asr',
+      label: itemOf('asr').label,
+      ok: itemOf('asr').ok,
+      blocking: itemOf('asr').blocking,
+      sizeHint: itemOf('asr').sizeHint,
+      currentStatus: itemOf('asr').detail,
+      hint: itemOf('asr').hint,
+      targetPaths: [engineVenvPython, asrModelCacheDir],
+      verifyCommand: `${q(engineVenvPython)} -c "import faster_whisper, zhconv; print('ASR_DEPS_OK')"`,
+      autoInstall: {
+        supported: true,
+        httpApi: { method: 'POST', path: '/digital-human-studio/setup/install', body: { key: 'asr' } },
+        mcpTool: 'xiaocong_setup_install',
+        inAppTool: 'dh_setup_install',
+      },
+      manualInstallCommands: [
+        `${q(engineVenvPython)} -m pip install faster-whisper zhconv -i https://pypi.tuna.tsinghua.edu.cn/simple`,
+        isWin
+          ? `set HF_ENDPOINT=https://hf-mirror.com && ${q(engineVenvPython)} -c "import sys; sys.path.insert(0, ${q(root)}); import xcy_subtitle; xcy_subtitle.ensure_model('small')"`
+          : `HF_ENDPOINT=https://hf-mirror.com ${q(engineVenvPython)} -c "import sys; sys.path.insert(0, ${q(root)}); import xcy_subtitle; xcy_subtitle.ensure_model('small')"`,
+      ],
+      troubleshooting: [
+        '必须先装好「渲染引擎（engine）」才能安装语音转字幕依赖。',
+        '模型下载默认需访问 HuggingFace，国内网络请务必设置 HF_ENDPOINT=https://hf-mirror.com，并在代理异常时清空 HTTP_PROXY/HTTPS_PROXY。',
+        '模型最终落在 ~/.xiaocongcut/cache/asr-models（目录下出现 model.bin 即视为就绪）。',
+      ],
+    },
+    {
+      key: 'publish',
+      label: itemOf('publish').label,
+      ok: itemOf('publish').ok,
+      blocking: itemOf('publish').blocking,
+      sizeHint: itemOf('publish').sizeHint,
+      currentStatus: itemOf('publish').detail,
+      hint: itemOf('publish').hint,
+      targetPaths: [publishRuntimeDir, join(publishRuntimeDir, 'status.json'), publishEnsureScript],
+      verifyCommand: isWin
+        ? `type ${q(join(publishRuntimeDir, 'status.json'))}`
+        : `cat ${q(join(publishRuntimeDir, 'status.json'))}`,
+      autoInstall: {
+        supported: true,
+        httpApi: { method: 'POST', path: '/digital-human-studio/setup/install', body: { key: 'publish' } },
+        mcpTool: 'xiaocong_setup_install',
+        inAppTool: 'dh_setup_install',
+      },
+      manualInstallCommands: [
+        isWin
+          ? `set PLAYWRIGHT_DOWNLOAD_HOST=https://npmmirror.com/mirrors/playwright && ${q(pyBase)} ${q(publishEnsureScript)} --ensure`
+          : `PLAYWRIGHT_DOWNLOAD_HOST=https://npmmirror.com/mirrors/playwright ${q(pyBase)} ${q(publishEnsureScript)} --ensure`,
+      ],
+      troubleshooting: [
+        '发布环境独立安装于 ~/.dsh/publish-studio/runtime（含隔离 venv 与 Chromium，约 613MB），写有 status.json 且 ready=true 即就绪。',
+        '若下载 Chromium 超时，配置 PLAYWRIGHT_DOWNLOAD_HOST=https://npmmirror.com/mirrors/playwright 后重跑 ensure_runtime.py。',
+      ],
+    },
+    {
+      key: 'data',
+      label: itemOf('data').label,
+      ok: itemOf('data').ok,
+      blocking: itemOf('data').blocking,
+      sizeHint: itemOf('data').sizeHint,
+      currentStatus: itemOf('data').detail,
+      hint: itemOf('data').hint,
+      targetPaths: [dataDir],
+      verifyCommand: isWin ? `dir ${q(dataDir)}` : `ls -la ${q(dataDir)}`,
+      autoInstall: {
+        supported: false,
+        note: '用户数据目录 ~/.dsh 在首次保存配置/工程时自动创建，无需手动安装。',
+      },
+      manualInstallCommands: [isWin ? `mkdir ${q(dataDir)}` : `mkdir -p ${q(dataDir)}`],
+      troubleshooting: [
+        '若报权限不足（EACCES / EPERM），检查当前系统用户对 ~/.dsh 目录的读写权限。',
+      ],
+    },
+  ]
+
+  const blockingMissing = st.blockingMissing
+  const optionalMissing = st.items.filter((i) => !i.ok && !i.blocking).map((i) => i.key)
+  const missingItems = components.filter((c) => !c.ok)
+  const statusLines = components.map((c) => {
+    const tag = c.ok ? '✅ 已就绪' : (c.blocking ? '❌ 必须项未就绪' : '⚠️ 可选项未就绪')
+    return `- [${c.key}] ${c.label}：${tag}（${c.currentStatus}）→ 目标路径：${c.targetPaths[0] || ''}`
+  }).join('\n')
+
+  const missingFocus = missingItems.length > 0
+    ? `当前未就绪项（${missingItems.length} 项）：${missingItems.map((c) => `${c.label}(${c.key})`).join('、')}。请优先把必须项装好，再按需补齐可选项。`
+    : '当前 9 项检测全部显示已就绪；如果我后面遇到具体功能报错或某项损坏，请你先复检并帮我针对性修复/重装。'
+
+  const baseInfoBlock = [
+    `- 系统与架构：${process.platform} / ${process.arch}`,
+    `- 当前 Node：${process.version}（${process.execPath}）`,
+    `- 插件目录：${PLUGIN_ROOT}`,
+    `- 剪辑引擎代码目录：${root}`,
+    `- 渲染引擎虚拟环境：${engineVenvDir}`,
+    `- 采集虚拟环境：${crawlerVenvDir}`,
+    `- ASR 模型缓存目录：${asrModelCacheDir}`,
+    `- 发布隔离运行时：${publishRuntimeDir}`,
+    `- 用户数据目录：${dataDir}`,
+  ].join('\n')
+
+  const inAppPrompt = [
+    '请帮我检测并安装/修复 Xiaocongseek（小葱）的本机运行环境。',
+    '',
+    '### 当前机器概况',
+    baseInfoBlock,
+    '',
+    `### 当前检测结果（已就绪 ${st.okCount}/${st.total}）`,
+    statusLines,
+    '',
+    `### 需要你做的事`,
+    `1. ${missingFocus}`,
+    '2. 先调用 `dh_env_install_guide` 获取每个组件的精确安装路径、校验命令和国内镜像回退命令。',
+    '3. 对未就绪且支持自动安装的项，优先调用 `dh_setup_install`（传 key：engine / crawler / asr / publish / node）执行内置安装。',
+    '4. 如果内置安装因为系统不兼容、代理/网络异常、Python 版本或权限问题失败，请直接用本机终端命令按安装指南里的目标路径和国内镜像（清华 PyPI `https://pypi.tuna.tsinghua.edu.cn/simple`、HF 镜像 `HF_ENDPOINT=https://hf-mirror.com`、Playwright 镜像 `PLAYWRIGHT_DOWNLOAD_HOST=https://npmmirror.com/mirrors/playwright`）帮我手动排障并装到对应目录。',
+    '5. 装完后调用 `dh_setup_status` 复检，确认全部目标项变为「已就绪」并告诉我结果。',
+  ].join('\n')
+
+  const externalPrompt = [
+    '请帮我安装或修复本机 Xiaocongseek（小葱）的运行环境（适用于豆包 MCP / WorkBuddy / Claude Code / Cursor 等外部 AI）。',
+    '',
+    '### 1. 本机接口与 MCP 接入信息',
+    `- MCP 服务地址（Streamable HTTP）：\`${mcpUrl}\``,
+    '- 推荐 MCP 工具：`xiaocong_env_install_guide`（获取完整安装路径、命令与排障方案）、`xiaocong_setup_status`（实时检测 9 项状态）、`xiaocong_setup_install`（触发内置安装，payload 传 `{"key":"engine|crawler|asr|publish|node"}`）',
+    ...(baseUrl ? [
+      `- 本机 HTTP 接口（未接 MCP 时可直接 curl）：`,
+      `  - 获取完整安装指南：\`GET ${baseUrl}/digital-human-studio/setup/install-guide\``,
+      `  - 查看实时检测状态：\`GET ${baseUrl}/digital-human-studio/setup/status\``,
+      `  - 触发单项自动安装：\`POST ${baseUrl}/digital-human-studio/setup/install\`，Body: \`{"key":"engine"}\``,
+    ] : []),
+    '',
+    '### 2. 本机环境与精确目录',
+    baseInfoBlock,
+    '',
+    `### 3. 当前检测快照（已就绪 ${st.okCount}/${st.total}）`,
+    statusLines,
+    '',
+    '### 4. 执行步骤要求',
+    `1. ${missingFocus}`,
+    '2. 请先通过 MCP 工具 `xiaocong_env_install_guide`（或读取上面的 HTTP 接口）拉取本机每个组件的详细安装目录、校验命令与手动回退命令。',
+    '3. 优先尝试 `xiaocong_setup_install` 自动安装；若遇到客户电脑环境不兼容、下载失败、SSL/代理异常、架构不匹配或权限问题，请结合本机终端直接把缺失组件手动安装到上面指定的精确路径中（国内网络优先使用清华 PyPI `https://pypi.tuna.tsinghua.edu.cn/simple`、`HF_ENDPOINT=https://hf-mirror.com`、`PLAYWRIGHT_DOWNLOAD_HOST=https://npmmirror.com/mirrors/playwright`，代理异常时临时清空 HTTP_PROXY/HTTPS_PROXY）。',
+    '4. 完成后调用 `xiaocong_setup_status`（或 `GET /digital-human-studio/setup/status`）确认对应项已变为已就绪，并汇报修复细节。',
+  ].join('\n')
+
+  return {
+    generatedAt: new Date().toISOString(),
+    machine: {
+      platform: process.platform,
+      arch: process.arch,
+      isWindows: isWin,
+      isMac,
+      nodeVersion: process.version,
+      nodeExecPath: process.execPath,
+      homeDir: home,
+      pluginRoot: PLUGIN_ROOT,
+      vendorDir: VENDOR,
+      runtimeDir: RUNTIME,
+      engineRoot: root,
+      engineVenvDir,
+      engineVenvPython,
+      crawlerCodeDir: CRAWL,
+      crawlerVenvDir,
+      crawlerVenvPython,
+      ffmpegTargetDir,
+      ffmpegFound,
+      ffprobeFound,
+      bundledPython,
+      systemPython,
+      asrModelCacheDir,
+      publishRuntimeDir,
+      dataDir,
+      fontsDirs,
+    },
+    endpoints: {
+      baseUrl,
+      mcpUrl,
+      installGuideHttp: `${baseUrl}/digital-human-studio/setup/install-guide`,
+      setupStatusHttp: `${baseUrl}/digital-human-studio/setup/status`,
+      setupInstallHttp: `${baseUrl}/digital-human-studio/setup/install`,
+      mcpTools: ['xiaocong_env_install_guide', 'xiaocong_setup_status', 'xiaocong_setup_install'],
+      inAppTools: ['dh_env_install_guide', 'dh_setup_status', 'dh_setup_install'],
+    },
+    summary: {
+      ready: st.ready,
+      okCount: st.okCount,
+      total: st.total,
+      blockingMissing,
+      optionalMissing,
+      footprint,
+    },
+    components,
+    inAppPrompt,
+    externalPrompt,
+    aiPrompt: externalPrompt,
+  }
 }

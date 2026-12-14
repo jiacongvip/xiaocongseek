@@ -550,6 +550,7 @@ export async function runIndustryHotboard(input: {
   cdpPort?: number
   cookieFile?: string
   headless?: boolean
+  qrOutFile?: string
   pluginConfig?: Partial<MediaCrawlerRuntimeConfig>
   runner?: CliRunner
 }): Promise<{
@@ -575,7 +576,8 @@ export async function runIndustryHotboard(input: {
     browserMode: input.browserMode,
     cdpPort: input.cdpPort,
     cookieFile: input.cookieFile,
-    headless: input.cookieFile ? true : input.headless,
+    headless: input.qrOutFile ? true : (input.cookieFile ? true : input.headless),
+    qrOutFile: input.qrOutFile,
     pluginConfig: input.pluginConfig,
     runner: input.runner,
   })

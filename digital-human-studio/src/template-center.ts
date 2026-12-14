@@ -619,6 +619,7 @@ export function formatTemplateCenterContext(spaceId: string, spaceName: string):
     '1. 命中下方任意模板的【触发词】或用户要求按某模板复用时，先调 `dh_template_get(id)` 读取完整步骤、可替换槽位、代码动画骨架、剪辑 recipe 和历史经验（lessons），严格沿用固定部分，只替换用户指定改动的部分（如动画样式/文案/素材）。',
     '2. 用户说「把这个过程做成模板 / 存到模板中心」时，立刻整理本次已完成的步骤（steps）、可改槽位（editableSlots）、动画骨架（codeAnim）或配方（recipe）及建议触发词（triggers），调用 `dh_template_save(status="active")` 入库。',
     '3. 当一条多步骤视频/动画任务完成且用户明确表示满意时，可主动询问一句「这套做法效果不错，要不要存进模板中心？建议触发词：XXX」；若用户在复用模板时调优了参数并满意，调用 `dh_template_evolve` 把改进和经验（lesson）写回升级该模板。',
+    '4. 当用户提供参考视频（本地文件或抖音/小红书等链接）加提示词，或直接口述风格要求「建立/复刻一个我的剪辑模板」时，加载 `edit-template-clone` 技能：先用 `dh_toolbox(video.probe / video.analyze)` 拆解参考视频的配色、节奏、标题字幕与镜头语言，再调用 `dh_template(action="edit_schema")` 对齐引擎原语，融合客户提示词生成标准 `EditTemplateSpec` v1.0.0 JSON 并用 `dh_template(action="edit_save")` 入库（参考视频拆解标 `source="ai_cloned"`，纯提示词创建标 `source="custom"`），入库后立即可在左侧「模板 → 剪辑模板」和「快速构建第 7 步」选用。',
   ]
 
   if (active.length === 0 && drafts.length === 0) {

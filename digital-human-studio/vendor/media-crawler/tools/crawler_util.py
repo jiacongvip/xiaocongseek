@@ -231,3 +231,12 @@ def extract_url_params_to_dict(url: str) -> Dict:
     parsed_url = urllib.parse.urlparse(url)
     url_params_dict = dict(urllib.parse.parse_qsl(parsed_url.query))
     return url_params_dict
+
+
+# Guard against circular import when tools.crawler_util is imported before tools.utils
+if not hasattr(utils, "convert_browser_context_cookies"):
+    utils.convert_browser_context_cookies = convert_browser_context_cookies  # type: ignore[attr-defined]
+if not hasattr(utils, "convert_cookies"):
+    utils.convert_cookies = convert_cookies  # type: ignore[attr-defined]
+if not hasattr(utils, "convert_str_cookie_to_dict"):
+    utils.convert_str_cookie_to_dict = convert_str_cookie_to_dict  # type: ignore[attr-defined]

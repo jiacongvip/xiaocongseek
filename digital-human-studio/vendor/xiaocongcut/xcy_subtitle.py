@@ -23,7 +23,7 @@ ASR_DIR = CACHE_ROOT / 'asr'
 MODEL_DIR = CACHE_ROOT / 'asr-models'
 
 
-CACHE_VERSION = 3  # 改了清洗/分行/提示词/词级时间就 +1，旧缓存自动失效
+CACHE_VERSION = 4  # 改了清洗/分行/提示词/词级时间就 +1，旧缓存自动失效
 
 
 def _key(path: str, model: str, language: str, words: bool = False) -> str:
@@ -49,6 +49,23 @@ def _clean(text: str) -> str:
     if re.search(r'[\u4e00-\u9fff]', text):
         text = _to_simplified(text)
     return text.strip()
+
+
+def _is_hallucination(text: str, seg, prompt: str) -> bool:
+    """过滤 Whisper 在纯配乐/静音段复读 initial_prompt 或低置信度无声片段的幻觉。"""
+    no_speech = float(getattr(seg, 'no_speech_prob', 0.0) or 0.0)
+    if no_speech >= 0.72:
+        return True
+    norm_t = re.sub(r'[\s，,。.！!？?、：:；;"\'()（）]+', '', text)
+    if not norm_t:
+        return True
+    norm_p = re.sub(r'[\s，,。.！!？?、：:；;"\'()（）]+', '', _clean(prompt))
+    if norm_p and (norm_t in norm_p or norm_p in norm_t):
+        return True
+    for pat in ('请用简体中文', '带标点输出', '以下是普通话口播', '简体中文口播'):
+        if pat in norm_t:
+            return True
+    return False
 
 
 def _patch_av_open() -> None:
@@ -183,19 +200,24 @@ def transcribe(path: str, model: str = 'small', language: str = 'zh',
     engine = ensure_model(model)
     # initial_prompt 让模型走简体中文 + 常见口语用词，比默认输出稳定
     prompt = os.environ.get('XCY_ASR_PROMPT', '以下是普通话口播，请用简体中文、带标点输出。')
-    raw_segments, info = engine.transcribe(
-        path, language=None if language in ('', 'auto') else language,
-        vad_filter=True, beam_size=5,
-        condition_on_previous_text=False,
-        initial_prompt=prompt,
-        word_timestamps=bool(words),
-    )
+    try:
+        raw_segments, info = engine.transcribe(
+            path, language=None if language in ('', 'auto') else language,
+            vad_filter=True, beam_size=5,
+            condition_on_previous_text=False,
+            initial_prompt=prompt,
+            word_timestamps=bool(words),
+        )
+    except IndexError as exc:
+        if 'tuple index out of range' in str(exc):
+            raise RuntimeError('视频文件未检测到有效音轨，无法进行语音转写') from exc
+        raise
 
     total = float(getattr(info, 'duration', 0) or 0)
     out: list[dict] = []
     for seg in raw_segments:
         text = _clean(seg.text)
-        if not text:
+        if not text or _is_hallucination(text, seg, prompt):
             continue
         item = {'start': round(float(seg.start), 3), 'end': round(float(seg.end), 3), 'text': text}
         if words:

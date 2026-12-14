@@ -128,3 +128,11 @@ pnpm run build:web
 - `mergeNewApiModelsIntoPatch` 必须输出 **block YAML**；flow `providers: { ... }` 会导致选择器空白。
 - `discoverNewApiPatchPaths` 始终覆盖 web+desktop 文件（即使文本里还没有 `newapi`）。
 - studio `0.8.1+`：`syncNewApiModels` / merge 已按上述行为修复。
+
+## 2026-12-10 — 统一原子工具层（Toolbox）与商用环境巡检
+- 完整接力文档：[`docs/2026-12-10-统一原子工具层与商用环境巡检/记忆文档.md`](./docs/2026-12-10-统一原子工具层与商用环境巡检/记忆文档.md)
+- **架构边界**：工作台与剪辑台共用 `digital-human-studio` 后端；原子工具层位于 `digital-human-studio/src/toolbox/`，通过 `ToolboxRuntimeContext` 注入宿主依赖，不反向耦合业务代码。
+- **已落地 7 把商用原子工具**：`video.probe`、`video.extract_frame`、`video.analyze`、`video.transcribe`、`audio.mix`、`audio.tts`、`image.cover`，统一支持前置依赖校验、0 字节坏产物拦截（`ARTIFACT_INVALID`）、自动重试、兜底降级、`traceId` 链路追踪与 `~/.dsh/toolbox-logs.jsonl`（5MB 自动轮转）。
+- **三端共用与 UI 展示**：快速构建（`quick-build.ts`）、HTTP 接口（`/digital-human-studio/toolbox/*`）、AI 对话工具（`dh_toolbox`）；剪辑台设置页「能力与接口清单」（`lib/client.js`）已新增「原子工具箱」首屏标签页展示内核状态与统计，旧 96 个 `dh_*` 保留为「兼容旧工具」。
+- **11 项商用环境巡检**（`setup-center.ts`）：新增 `ffmpeg/ffprobe` 真机可执行试跑、`data` 磁盘剩余空间（`< 2 GB` 阻塞）与写权限、`gateway` 云端网关、`code_anim` 代码动画渲染器、全项 `plugin`/`affectsTools`/`fallbackNote` 映射及 `/setup/status?live=1` 在线探活。
+- **回归测试**：修改后运行 `node scripts/test-toolbox.mjs`（10 项全量回归），并同步 `dist/` 与 `lib/` 到两个 `.app` 包。

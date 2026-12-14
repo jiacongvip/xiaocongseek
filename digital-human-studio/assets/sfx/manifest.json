@@ -1,7 +1,7 @@
 {
   "sampleRate": 48000,
   "channels": 1,
-  "count": 33,
+  "count": 46,
   "items": [
     {
       "id": "whoosh",
@@ -266,6 +266,110 @@
       "peak": 0.36,
       "use": "等待提示（可循环）",
       "gain": 0.16
+    },
+    {
+      "id": "gear_tick",
+      "file": "gear_tick.wav",
+      "dur": 0.58,
+      "peak": 0.52,
+      "use": "齿轮转动，流程推进/思考拆解/机械节奏",
+      "gain": 0.2
+    },
+    {
+      "id": "flashback_swipe",
+      "file": "flashback_swipe.wav",
+      "dur": 0.62,
+      "peak": 0.62,
+      "use": "回忆刷一下，时间倒流/往事转场/画风切换",
+      "gain": 0.26
+    },
+    {
+      "id": "keyboard_long",
+      "file": "keyboard_long.wav",
+      "dur": 1.35,
+      "peak": 0.5,
+      "use": "键盘打字长音效，字幕逐字打出/屏幕输入",
+      "gain": 0.2
+    },
+    {
+      "id": "spacebar",
+      "file": "spacebar.wav",
+      "dur": 0.11,
+      "peak": 0.62,
+      "use": "按空格键，节奏卡点/换行定格/重音确认",
+      "gain": 0.24
+    },
+    {
+      "id": "water_drop",
+      "file": "water_drop.wav",
+      "dur": 0.24,
+      "peak": 0.56,
+      "use": "一滴水滴声，气泡弹出/灵光乍现/轻量提示",
+      "gain": 0.22
+    },
+    {
+      "id": "magic_wind",
+      "file": "magic_wind.wav",
+      "dur": 0.75,
+      "peak": 0.6,
+      "use": "风声魔法转场，高级感转场/画面切入/亮眼变化",
+      "gain": 0.26
+    },
+    {
+      "id": "key_pop",
+      "file": "key_pop.wav",
+      "dur": 0.12,
+      "peak": 0.56,
+      "use": "挑空按键，花字跳出/关键词弹入/UI轻弹",
+      "gain": 0.22
+    },
+    {
+      "id": "fresh_sparkle",
+      "file": "fresh_sparkle.wav",
+      "dur": 0.68,
+      "peak": 0.52,
+      "use": "清新闪亮转场，干货亮点/治愈转场/美好呈现",
+      "gain": 0.22
+    },
+    {
+      "id": "ui_slide",
+      "file": "ui_slide.wav",
+      "dur": 0.24,
+      "peak": 0.54,
+      "use": "UI滑动按钮触发，卡片滑入/开关切换/界面交互",
+      "gain": 0.22
+    },
+    {
+      "id": "bead_slide",
+      "file": "bead_slide.wav",
+      "dur": 0.52,
+      "peak": 0.52,
+      "use": "PPT珠子滑动转场，分点切换/列表展开/轻快转场",
+      "gain": 0.22
+    },
+    {
+      "id": "crisp_drop",
+      "file": "crisp_drop.wav",
+      "dur": 0.22,
+      "peak": 0.54,
+      "use": "清脆滴水声，干净提示/重点标红/清晰停顿",
+      "gain": 0.22
+    },
+    {
+      "id": "page_flip",
+      "file": "page_flip.wav",
+      "dur": 0.38,
+      "peak": 0.58,
+      "use": "书本翻页声，章节翻页/案例切换/干货翻篇",
+      "gain": 0.24
+    },
+    {
+      "id": "metal_whoosh",
+      "file": "metal_whoosh.wav",
+      "dur": 0.56,
+      "peak": 0.78,
+      "use": "铁门快速移动，硬核转场/反转冲击/大字砸屏",
+      "gain": 0.3
     }
   ]
 }

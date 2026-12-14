@@ -5,7 +5,7 @@ description: "本机视频剪辑与混剪工作台（Digital Human Studio + 本�
 
 # xiaocongcut-local（本机剪辑大脑）
 
-编排 **digital-human-studio** 插件的 `dh_*` 工具 + 随包本地 Xiaocongcut 引擎（默认 `http://127.0.0.1:9001`，所有 `dh_*` 剪辑工具在引擎离线时都会**自动拉起并重试**，正常情况无需先手动调 `dh_engine_start`）。
+编排 **digital-human-studio** 插件的 `dh_*` 工具 + 随包本地 Xiaocongcut 引擎（默认 `http://127.0.0.1:9001`）。剪辑工具在引擎离线时会自动拉起，不要调用启停工具。
 **不要**调用云端剪辑接口、不要要 API Key、不要把本地素材上传到第三方剪辑服务。
 
 细则按任务读：
@@ -22,41 +22,41 @@ description: "本机视频剪辑与混剪工作台（Digital Human Studio + 本�
 
 | 工具 | 用途 |
 |------|------|
-| `dh_probe_video` | 探测素材时长、宽高、帧率、是否存在（下刀前先探，不要猜时长） |
-| `dh_transcribe` | 本地语音转字幕（faster-whisper，支持词级时间与导出 `.srt`），听清口播内容/找切点 |
-| `dh_list_editing_presets` | 一次查询所有可用预设（字幕样式 / 调色 LUT / 包装图形 / BGM 曲库 / 人声增强 / 花字 / 现成配方） |
-| `dh_quick_edit` | **【优先使用】** 传 `paths` 或 `clips` + 常用开关，一步构建配方、直出 mp4 并自动入「成片库」 |
-| `dh_render_recipe` | 复杂定制时直接传完整配方对象 `recipe` 或配方文件 `path` 渲染成 mp4，完成后自动入「成片库」 |
-| `dh_render_status` | 查异步渲染进度或取消任务；完成后自动入「成片库」 |
-| `dh_render_batch` | 批量配方渲染（多店/多版本并发出片 + 自动质检） |
-| `dh_qc_video` | 成片质检（黑帧 / 静音 / 响度 / 时长 / 分辨率） |
+| `dh_render（action 为 probe）` | 探测素材时长、宽高、帧率、是否存在（下刀前先探，不要猜时长） |
+| `dh_render（action 为 transcribe）` | 本地语音转字幕（faster-whisper，支持词级时间与导出 `.srt`），听清口播内容/找切点 |
+| `dh_render（action 为 presets）` | 一次查询所有可用预设（字幕样式 / 调色 LUT / 包装图形 / BGM 曲库 / 人声增强 / 花字 / 现成配方） |
+| `dh_quick_edit` | **【优先使用】** 传 `paths`、可选 `title` / `subtitles` / `theme` / `bgm`。提交后告诉用户正在出片，不要查进度 |
+| `dh_render（action 为 recipe）` | 复杂定制时把配方放进 `payload`。提交后不要查进度 |
+| `dh_render（action 为 status）` | 只在用户追问进度时查一次。不要自己轮询 |
+| `dh_render（action 为 batch）` | 批量配方渲染（多店/多版本并发出片 + 自动质检） |
+| `dh_render（action 为 qc）` | 成片质检（黑帧 / 静音 / 响度 / 时长 / 分辨率） |
 
 **推荐最短流程（2–3 步出片）**：
-1. 若用户只给了视频路径且没说明细节：需要了解内容或卡点时先 `dh_probe_video`（口播精剪可加 `dh_transcribe`）；若用户直接说“加字幕/配BGM/去气口/拼起来”，直接调 `dh_quick_edit`。
-2. `dh_quick_edit` 默认开启：自动判横竖屏 + 烧入避脸字幕（`douyin_bottom` / `keyword` / `bar_bottom` / `karaoke`）+ 人声降噪（`clean`）+ 自动选曲压人声（`bgm: "auto"`）；长片可传 `wait_sec: 0` 后用 `dh_render_status` 跟进。
-3. 出片完成后，回报：**成片路径 `out`、时长与大小、已自动登记进「成片库」（可直接在工作台播放、写三平台文案或排期发布）**；若有质量要求顺手跑一次 `dh_qc_video`。
+1. 若用户只给了视频路径且没说明细节：需要了解内容或卡点时先 `dh_render（action 为 probe）`（口播精剪可加 `dh_render（action 为 transcribe）`）；若用户直接说“加字幕/配BGM/去气口/拼起来”，直接调 `dh_quick_edit`。
+2. `dh_quick_edit` 传 `paths`，配乐用 `bgm: "auto"`。提交后这一轮只告诉用户正在出片。不要传 `wait_sec`，不要查 `status`。
+3. 完成消息送到对话后再回报成片路径、时长，以及已进「成片库」。用户要求质检时再调 `dh_render` 的 `qc`。
 
 ### 路线 B（按需）：剪映草稿模式（用户明确要在剪映里二次精剪 / 改旧草稿）
 
 | 工具 | 用途 |
 |------|------|
-| `dh_get_workspace` | 当前草稿文件夹 / draft_id / draft_path |
-| `dh_list_drafts` / `dh_load_draft` | 扫描或加载已有剪映草稿 |
-| `dh_create_draft` | 新建草稿（竖屏 1080×1920 / 横屏 1920×1080） |
-| `dh_add_video` / `dh_add_audio` | 向草稿追加本地视频或音频片段 |
-| `dh_list_voices` / `dh_set_voice` / `dh_clone_voice` / `dh_add_narration` | 配音与声音克隆上轨（不要用本机 `say`） |
-| `dh_find_music` / `dh_list_music` / `dh_set_music` / `dh_add_music` | 本地内置曲库 / `~/.dsh/music` / 素材柜选曲上轨 |
-| `dh_list_sfx` / `dh_add_sfx` | 本地 33 种音效上轨 |
-| `dh_list_local_text_styles` / `dh_add_local_styled_text` | 本地 Pillow 渲染 22 种花字贴图进草稿 |
-| `dh_add_text` / `dh_list_native_text_effects` | 剪映原生可编辑文字 |
-| `dh_save_draft` | 写入剪映草稿目录（auto_deploy） |
-| `dh_export_draft` / `dh_export_status` | 导出草稿（若接口返回 404 会自动回退本地 FFmpeg 渲染，或提示去剪映导出） |
-| `dh_engine_status` / `dh_engine_start` / `dh_engine_stop` | 仅排障或用户要求手动启停引擎时使用 |
+| `dh_draft（action 为 list）` | 当前草稿文件夹 / draft_id / draft_path |
+| `dh_draft（action 为 list）` / `dh_draft（action 为 load）` | 扫描或加载已有剪映草稿 |
+| `dh_draft（action 为 create）` | 新建草稿（竖屏 1080×1920 / 横屏 1920×1080） |
+| `dh_draft（action 为 add_video）` / `dh_draft（action 为 add_audio）` | 向草稿追加本地视频或音频片段 |
+| `dh_voice（action 为 list）` / `dh_voice（action 为 set）` / `dh_voice（action 为 clone）` / `dh_voice（action 为 narrate）` | 配音与声音克隆上轨（不要用本机 `say`） |
+| `dh_voice（action 为 find_music）` / `dh_voice（action 为 list_music）` / `dh_voice（action 为 set_music）` / `dh_draft（action 为 add_music）` | 本地内置曲库 / `~/.dsh/music` / 素材柜选曲上轨 |
+| `dh_voice（action 为 list_sfx）` / `dh_draft（action 为 add_sfx）` | 本地 33 种音效上轨 |
+| `dh_draft（action 为 styles）` / `dh_draft（action 为 add_text，payload 带 style）` | 本地 Pillow 渲染 22 种花字贴图进草稿 |
+| `dh_draft（action 为 add_text）` / `dh_draft（action 为 styles）` | 剪映原生可编辑文字 |
+| `dh_draft（action 为 save）` | 写入剪映草稿目录（auto_deploy） |
+| `dh_draft（action 为 export）` / `dh_draft（action 为 export_status）` | 导出草稿（若接口返回 404 会自动回退本地 FFmpeg 渲染，或提示去剪映导出） |
+| 引擎 | 离线时剪辑工具会自动拉起。不要调用启停工具 |
 
 ## 素材与扩展能力
 
-- **素材入库**：用户给了一个文件夹时，先 `dh_ingest_local_folder` 入库，再 `dh_list_materials` 查看目录卡，未标注的用 `dh_label_materials` 写清用途，不要反复通读整个文件夹。
-- **数字人与生图**：已有正式工具 `dh_avatar_create_video` / `dh_avatar_create_audio` / `dh_avatar_create_image` / `dh_avatar_task` 以及封面绘制 `dh_paint_work_cover`，需要时直接调用。
+- **素材入库**：用户给了一个文件夹时，先 `dh_materials（action 为 ingest_folder）` 入库，再 `dh_materials（action 为 list）` 查看目录卡，未标注的用 `dh_materials（action 为 label）` 写清用途，不要反复通读整个文件夹。
+- **数字人与生图**：已有正式工具 `dh_avatar（action 为 video）` / `dh_avatar（action 为 audio）` / `dh_avatar（action 为 image）` / `dh_avatar（action 为 task）` 以及封面绘制 `dh_work（action 为 paint_cover）`，需要时直接调用。
 - **已知限制**：`cut_on_pause`（按停顿切镜）与 `bg_blur`（背景虚化）互斥，引擎会在开启虚化时自动跳过切镜；片头/片尾卡为“加时长”模式，不会吞掉开头口播。
 
 ## 约束

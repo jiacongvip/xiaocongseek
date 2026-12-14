@@ -1,0 +1,7 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 240 120" fill="none">
+    <g transform="rotate(-6 120 60)">
+      <rect x="18" y="22" width="204" height="76" rx="18" fill="#111827"/>
+      <rect x="24" y="28" width="192" height="64" rx="14" stroke="#FACC15" stroke-width="4"/>
+      <text x="120" y="74" text-anchor="middle" fill="#FACC15" font-size="38" font-weight="900" font-family="PingFang SC, sans-serif">划重点</text>
+    </g>
+  </svg>

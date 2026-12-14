@@ -156,4 +156,118 @@
       c.fillText(`${id} · ${s.label}`, cx, h * 0.84);
     };
   });
+
+  // K39 暖光水彩小店绘本 — 专属实时场景预览动效
+  S.K39 = function (c, w, h, t) {
+    const m = Math.min(w, h);
+    const loop = t % 4.5;
+    // 1. 暖米色墙面与地面
+    const wg = c.createLinearGradient(0, 0, w, h);
+    wg.addColorStop(0, '#ECE3D6');
+    wg.addColorStop(0.6, '#E4D8C8');
+    wg.addColorStop(1, '#D9CBB8');
+    c.fillStyle = wg;
+    c.fillRect(0, 0, w, h);
+
+    // 2. 右侧阳光玻璃店门
+    c.fillStyle = '#CFC4B6';
+    c.fillRect(w * 0.72, h * 0.16, w * 0.28, h * 0.66);
+    c.fillStyle = '#F7F2E8';
+    c.fillRect(w * 0.75, h * 0.2, w * 0.19, h * 0.58);
+    // 斜射日光
+    const sg = c.createLinearGradient(w, h * 0.2, w * 0.45, h * 0.85);
+    sg.addColorStop(0, 'rgba(255,249,236,0.48)');
+    sg.addColorStop(1, 'rgba(255,249,236,0)');
+    c.fillStyle = sg;
+    c.beginPath();
+    c.moveTo(w * 0.75, h * 0.2); c.lineTo(w, h * 0.18); c.lineTo(w, h * 0.85); c.lineTo(w * 0.48, h * 0.85);
+    c.closePath(); c.fill();
+
+    // 3. 后墙菜单板
+    c.fillStyle = '#F6EFE4'; c.strokeStyle = '#CFC1B0'; c.lineWidth = 2;
+    rrect(c, w * 0.40, h * 0.34, w * 0.24, h * 0.20, 5); c.fill(); c.stroke();
+    c.fillStyle = '#EFC985'; c.fillRect(w * 0.54, h * 0.44, w * 0.04, h * 0.035);
+    c.fillStyle = '#DA7E56'; c.fillRect(w * 0.59, h * 0.44, w * 0.04, h * 0.035);
+
+    // 4. 暖色吊灯与柔光光锥
+    const lampX = w * 0.47, lampY = h * 0.22;
+    c.save();
+    c.translate(lampX, lampY);
+    c.rotate(Math.sin(t * 1.6) * 0.025);
+    const lg = c.createRadialGradient(0, m * 0.06, 2, 0, m * 0.18, m * 0.52);
+    lg.addColorStop(0, `rgba(255,227,155,${(0.62 + 0.1 * Math.sin(t * 2.5)).toFixed(2)})`);
+    lg.addColorStop(1, 'rgba(242,184,94,0)');
+    c.fillStyle = lg;
+    c.beginPath();
+    c.moveTo(-m * 0.03, m * 0.06); c.lineTo(m * 0.03, m * 0.06);
+    c.lineTo(m * 0.34, m * 0.48); c.lineTo(-m * 0.34, m * 0.48);
+    c.closePath(); c.fill();
+    c.strokeStyle = '#473A32'; c.lineWidth = 2.5;
+    c.beginPath(); c.moveTo(0, -h * 0.1); c.lineTo(0, m * 0.04); c.stroke();
+    c.fillStyle = '#FFF6DC'; c.beginPath(); c.arc(0, m * 0.075, m * 0.022, 0, TAU); c.fill();
+    c.fillStyle = '#C69459'; c.strokeStyle = '#4D3E34'; c.lineWidth = 2.5;
+    c.beginPath(); c.arc(0, m * 0.07, m * 0.07, Math.PI, 0); c.closePath(); c.fill(); c.stroke();
+    c.restore();
+
+    // 5. 老板（左侧，圆框眼镜 + 抬手指点）
+    const bx = w * 0.30, by = h * 0.56 + Math.sin(t * 2.2) * 1.5;
+    c.strokeStyle = '#221D1A'; c.fillStyle = '#EFE7DA'; c.lineWidth = Math.max(3, m * 0.015);
+    c.beginPath(); c.arc(bx, by + m * 0.09, m * 0.10, Math.PI, 0); c.fill(); c.stroke();
+    c.fillStyle = '#5C5049';
+    c.fillRect(bx - m * 0.055, by + m * 0.02, m * 0.11, m * 0.09);
+    const armRot = Math.sin(loop * 3.2) * 0.12 - 0.18;
+    c.save(); c.translate(bx + m * 0.06, by + m * 0.03); c.rotate(armRot);
+    c.strokeStyle = '#221D1A'; c.lineWidth = Math.max(4, m * 0.018); c.lineCap = 'round';
+    c.beginPath(); c.moveTo(0, 0); c.lineTo(m * 0.07, -m * 0.05); c.stroke();
+    c.restore();
+    c.fillStyle = '#EFE7DA'; c.strokeStyle = '#221D1A'; c.lineWidth = Math.max(3.5, m * 0.016);
+    c.beginPath(); c.arc(bx, by - m * 0.055, m * 0.082, 0, TAU); c.fill(); c.stroke();
+    c.lineWidth = Math.max(2, m * 0.008);
+    c.beginPath(); c.arc(bx - m * 0.012, by - m * 0.05, m * 0.022, 0, TAU); c.stroke();
+    c.beginPath(); c.arc(bx + m * 0.042, by - m * 0.054, m * 0.021, 0, TAU); c.stroke();
+    c.beginPath(); c.moveTo(bx - m * 0.08, by - m * 0.052); c.lineTo(bx - m * 0.034, by - m * 0.05); c.stroke();
+
+    // 6. 木纹吧台
+    c.fillStyle = '#C89E74'; c.strokeStyle = '#755538'; c.lineWidth = 2.5;
+    c.fillRect(0, h * 0.62, w * 0.86, h * 0.04); c.strokeRect(0, h * 0.62, w * 0.86, h * 0.04);
+    c.fillStyle = '#B98E64';
+    c.fillRect(0, h * 0.66, w * 0.86, h * 0.18);
+
+    // 7. 店员（右侧，橘红围裙 + 点头）
+    const kx = w * 0.72, ky = h * 0.64;
+    const nod = Math.sin(loop * 2.8) * 0.09;
+    c.fillStyle = '#EFE7DA'; c.strokeStyle = '#221D1A'; c.lineWidth = Math.max(3, m * 0.014);
+    rrect(c, kx - m * 0.055, ky - m * 0.02, m * 0.11, m * 0.21, 10); c.fill(); c.stroke();
+    c.fillStyle = '#D86432';
+    c.fillRect(kx - m * 0.052, ky + m * 0.02, m * 0.09, m * 0.16);
+    c.strokeRect(kx - m * 0.052, ky + m * 0.02, m * 0.09, m * 0.16);
+    c.save(); c.translate(kx - m * 0.005, ky - m * 0.09); c.rotate(nod);
+    c.fillStyle = '#EFE7DA'; c.beginPath(); c.arc(0, 0, m * 0.072, 0, TAU); c.fill(); c.stroke();
+    c.restore();
+
+    // 8. 老板对话气泡
+    const bPop = Math.min(1, Math.max(0, (loop - 0.3) / 0.35));
+    if (bPop > 0) {
+      c.save();
+      const bx0 = w * 0.16, by0 = h * 0.08, bw = w * 0.54, bh = h * 0.16;
+      c.translate(bx0 + bw * 0.15, by0 + bh);
+      c.scale(0.85 + 0.15 * bPop, 0.85 + 0.15 * bPop);
+      c.translate(-(bx0 + bw * 0.15), -(by0 + bh));
+      c.globalAlpha = bPop;
+      c.fillStyle = '#FBF5EB'; c.strokeStyle = '#28221D'; c.lineWidth = 2.5;
+      rrect(c, bx0, by0, bw, bh, 10); c.fill(); c.stroke();
+      c.fillStyle = '#C94A2F'; c.font = `700 ${Math.max(10, m * 0.034)}px ${SANS}`;
+      c.textAlign = 'left'; c.textBaseline = 'top';
+      c.fillText('老板', bx0 + 12, by0 + 8);
+      c.fillStyle = '#241E1A'; c.font = `700 ${Math.max(11, m * 0.044)}px ${SERIF}`;
+      c.fillText('多推推套餐，别老点最便宜的。', bx0 + 12, by0 + bh * 0.44);
+      c.restore();
+    }
+
+    // 底部清晰风格标签
+    c.fillStyle = '#241E1A';
+    c.font = `700 ${Math.max(13, m * 0.062)}px ${SANS}`;
+    c.textAlign = 'center'; c.textBaseline = 'middle';
+    c.fillText('K39 · 暖光水彩小店绘本', w * 0.5, h * 0.91);
+  };
 })();

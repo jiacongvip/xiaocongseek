@@ -1,14 +1,16 @@
 /** Pure helpers for the workbench side-nav Publish / Video-download entries. No network or storage. */
-export type SideNavItem = 'home' | 'companies' | 'publish' | 'video-download' | 'topics' | 'industry-hotboard' | 'creator-watchlist' | 'templates'
+export type SideNavItem = 'home' | 'companies' | 'publish' | 'video-download' | 'topics' | 'industry-hotboard' | 'creator-watchlist' | 'templates' | 'quick-build' | 'public-assets'
 
 /** Company-scoped pages keep the Companies nav active; top-level Publish / Video-download are separate. */
 export function isSideNavOn(appPage: string, item: SideNavItem): boolean {
   if (item === 'home') return appPage === 'home'
+  if (item === 'quick-build') return appPage === 'quick-build'
+  if (item === 'public-assets') return appPage === 'public-assets'
   // 发布总览页已下线，发布包页是唯一入口，侧栏「发布」在两处都要亮。
   if (item === 'publish') return appPage === 'publish' || appPage === 'publish-packs'
   if (item === 'video-download') return appPage === 'video-download'
-  // 「选题」把行业热榜和对标盯盘合成一个入口，两个页面都亮。
-  if (item === 'topics') return appPage === 'industry-hotboard' || appPage === 'creator-watchlist'
+  // 「选题」把行业热榜、对标盯盘和热点中心合成一个入口，三个页面都亮。
+  if (item === 'topics') return appPage === 'industry-hotboard' || appPage === 'creator-watchlist' || appPage === 'douyin-hot-center'
   if (item === 'industry-hotboard') return appPage === 'industry-hotboard'
   if (item === 'creator-watchlist') return appPage === 'creator-watchlist'
   if (item === 'templates') return appPage === 'templates'

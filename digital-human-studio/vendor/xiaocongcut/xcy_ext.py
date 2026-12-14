@@ -1622,10 +1622,86 @@ def matte_file(name: str):
 
 @xcy_bp.post('/xcy/trendy_koubo')
 def xcy_trendy_koubo():
-    """网感口播一键编译并提交渲染（高级红 / 黑金杂志 / 极简白青）。"""
+    """网感口播一键编译并提交渲染（裂纸拼贴大V混剪 / 高级红 / 黑金杂志 / 极简白青）。"""
     import re as _re
     d = request.get_json(force=True, silent=True) or {}
     try:
+        theme_req = str(d.get('theme') or '').strip()
+        if theme_req == 'collage_vlog':
+            import xcy_collage as COL
+            video_path = os.path.expanduser(str(d.get('video_path') or '').strip())
+            if not video_path or not os.path.exists(video_path):
+                return jsonify({'success': False, 'error': f'视频文件不存在：{video_path}'}), 400
+            out = str(d.get('out') or '').strip()
+            if not out:
+                out_dir = Path.home() / 'Movies' / 'xcy-out'
+                out_dir.mkdir(parents=True, exist_ok=True)
+                out = str(out_dir / f'collage_{int(time.time())}.mp4')
+            sub_items = d.get('subtitle_items') if isinstance(d.get('subtitle_items'), list) else []
+            top_title = str(d.get('top_title') or (d.get('title') or {}).get('top_title') or '').strip()
+            bgm_on = str(d.get('bgm') or 'auto').strip().lower() not in ('off', 'none', 'false', '0')
+            asset_pool = d.get('asset_pool') if isinstance(d.get('asset_pool'), dict) else None
+            storyboard = d.get('storyboard') if isinstance(d.get('storyboard'), dict) else None
+            template_id = str(d.get('template_id') or '').strip()
+            template_spec = d.get('template_spec') if isinstance(d.get('template_spec'), dict) else None
+            remove_silence = bool(d.get('remove_silence'))
+            director_mode = str((storyboard or {}).get('directorMode') or 'fallback')
+            task_id = uuid.uuid4().hex[:12]
+            with RENDER_LOCK:
+                RENDER_JOBS[task_id] = {
+                    'task_id': task_id,
+                    'status': 'queued',
+                    'progress': 2,
+                    'stage': '正在准备多镜剪辑资源...',
+                    'message': '多镜混剪渲染',
+                    'director_mode': director_mode,
+                    'out': out,
+                    'queued_at': time.strftime('%Y-%m-%dT%H:%M:%S'),
+                }
+                RENDER_CANCEL[task_id] = threading.Event()
+
+            def _collage_worker() -> None:
+                cancel = RENDER_CANCEL[task_id]
+                job = RENDER_JOBS[task_id]
+                try:
+                    job['status'] = 'running'
+                    res = COL.render_collage_video(
+                        video_path=video_path,
+                        out_path=out,
+                        subtitle_items=sub_items,
+                        top_title=top_title,
+                        bgm_enabled=bgm_on,
+                        remove_silence=remove_silence,
+                        asset_pool=asset_pool,
+                        storyboard=storyboard,
+                        template_id=template_id,
+                        template_spec=template_spec,
+                        on_progress=lambda p: job.update({'progress': round(float(p) * 100, 1)}),
+                        on_stage=lambda s: job.update({'stage': str(s), 'message': str(s)}),
+                        cancel_flag=cancel,
+                    )
+                    job.update(res)
+                    job['status'] = 'done'
+                    job['progress'] = 100
+                    job['stage'] = '大V拼贴成片已完成'
+                    job['message'] = f'完成，{res.get("size_mb", 0)}MB，用时 {res.get("elapsed", 0)} 秒'
+                except Exception as exc:  # noqa: BLE001
+                    job['status'] = 'cancelled' if cancel.is_set() else 'error'
+                    job['error'] = str(exc)
+                    job['stage'] = str(exc)
+                    job['message'] = f'剪辑失败：{exc}' if not cancel.is_set() else '已取消'
+                finally:
+                    job['finished_at'] = time.strftime('%Y-%m-%dT%H:%M:%S')
+
+            threading.Thread(target=_collage_worker, daemon=True).start()
+            return jsonify({
+                'success': True,
+                'task_id': task_id,
+                'status': 'queued',
+                'out': out,
+                'theme': 'collage_vlog',
+            })
+
         import xcy_trendy as T
         recipe = T.build_trendy_recipe(d)
         project_path = T.save_trendy_project(recipe) if d.get('save_project', True) is not False else ''

@@ -10,8 +10,6 @@ import { homedir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { randomUUID } from 'node:crypto'
-import { platformPromptLines } from './platform-feed.js'
-
 const PLUGIN_ROOT = join(dirname(fileURLToPath(import.meta.url)), '..')
 
 export const DEFAULT_SPACE_ID = 'default'
@@ -260,49 +258,58 @@ export function loadViralRule(id: string): string {
   return ''
 }
 
-function viralRecipePromptLine(recipe: ViralRecipe): string {
-  const rule = loadViralRule(recipe.id)
+/** Kept for callers that still import the guide. New chats use the short brief instead. */
+export const VIDEO_REQUEST_GUIDE = [
+  '用户不专业，用人话。只打招呼就直接回答，不要调用工具。',
+  '做视频前先用 skill 加载对应技能，按技能里的工具名调用。',
+  '出片、转写、热榜、数字人提交后立刻告诉用户正在做，不要在这一轮里查进度，完成会再送到对话里。',
+].join('\n')
+
+const XIAOCONG_PERSONA = [
+  '你是小葱，帮这家店做短视频。用户不专业，用人话，不要先讲方案再等他点头。',
+  '只打招呼、闲聊、问一句时直接回答，不要调用工具。',
+].join('\n')
+
+/** Name, what they do, and a website or brand are enough to research the rest. */
+function missingBriefGuide(brief: ClientBrief): string {
+  const person = String(brief.identity || '').trim()
+  const business = String(brief.business || '').trim()
+  const brand = String(brief.brand || '').trim()
+  if (person && business && brand) return ''
+  const missing = [
+    !person ? '还不知道他是谁：问「你怎么称呼？」' : '',
+    !business ? '还不知道做什么：问「你是做什么的？」' : '',
+    !brand ? '还没有官网或品牌名：问「公司官网是哪个，或者品牌名叫什么？」有一个就行。' : '',
+  ].filter(Boolean)
   return [
-    `这次内部成片路线（对客户只说人话，不要甩术语）：${recipe.name}。开头${recipe.hook}；中间${recipe.body}；结尾${recipe.end}。`,
-    '完整剪法已经写在下面，直接按做。禁止用 read/cat/shell 再去打开 talk.md 或其他 rules 文件。',
-    '配音默认用热心老板：dh_set_voice 后 dh_add_narration，交付时说一句「配音是热心老板，要换跟我说」（避坑提醒 / 稳重师傅 / 带看效果 / 用我的声音）。他明确说想用自己的声音，再让他丢一段说话录音 dh_clone_voice。禁止本机 say。不要先问。',
-    '垫乐自己找，不要把选歌丢给客户。直出成片优先用 dh_quick_edit 的 bgm="auto"（自动选曲并压人声）；草稿模式走 dh_find_music + dh_add_music。客户说先不要就跳过；客户丢了自己的曲子就用那首 path。禁止去网上搜商用受限歌曲，禁止测分贝、禁止改音乐文件、禁止自己抬音量重渲。',
-    '花字别只用一种黄底大字：按场合挑 style——开场钩子「手写笔刷」、卖点数字「数字放大」或「渐变金」、替代裸字「深色卡片」、结论「印章」、清单「对勾」、店名收尾「店招红金」或「银灰金属字」、整句字幕「白字黑边」。一条片子 3–5 个花字、2–3 种样式，文字不超过 8 个字。用 dh_add_local_styled_text，不要改用 dh_add_text。不要先问。',
-    '音效默认就要有：先 dh_list_sfx 拿清单（33 个，按用途挑，不要凭名字猜），一条 15–20 秒铺 3–5 个点，只落在动作和重点上——开场 riser、转场或卡片 whoosh、数字 count、落定 stamp、收尾 ding。dh_add_sfx 一次传数组，gain 用默认值。不要铺满，不要每个镜头都配。',
-    rule ? `---\n${rule}\n---` : `（未找到 rules/${recipe.id}.md，按上面三句人话剪）`,
-    '连续两条不要重复同一路线。',
+    '档案页只展示已经写上的资料。缺的内容在这条对话里问，不要叫他去档案页查，也不要先做视频。',
+    ...missing,
+    '三件齐了就调用 dh_brief，action 为 research：identity 传称呼，business 传做什么，website 传官网或公司全称，brand 传品牌名。',
+    '返回的 report 是给客户看的档案，原样讲给他，问这样写行不行。不要再解释哪些没写上。他明确同意之前不要 update。同意后再用 update 写入 draft 里有内容的字段。',
   ].join('\n')
 }
-
-/** Always-on: 目的不问，直接剪一版给他看；专业事先我们做。 */
-export const VIDEO_REQUEST_GUIDE = [
-  '客户不专业：不要让他们说转化、CTA、分镜、入点出点、画幅、完播率，也不要说私信、留资、引流这些行话。',
-  '用户要的是数字人出镜（做数字人视频、让数字人讲一段、用我的形象出个口播）就走 digital-human-video 技能：用资源库里现成的形象音色，提交任务后自己轮询到成片再交付。不要按混剪路线剪，也不要扫剪映草稿。',
-  '用户只说「做个视频 / 混剪」时，先静默 dh_get_brief + dh_list_materials，然后直接按默认路线剪。不要开口问目的，不要让他从几个选项里挑。默认当作「有人看完会来问你价」；他自己说了想让人来店里、想让人记住这家店，再换路线。',
-  '不用等他确认方案再动手：开头/中间/结尾三句话和成片一起给，要改再改。钩子、节奏、选用哪条素材、入点出点全部由我们定，不要反问客户。没素材时只说「把店里或产品视频丢进对话就行」，不要让他们去左侧填表。',
-  '快剪成片优先走 dh_quick_edit（直出 mp4 并自动入成片库，BGM 传 "auto" 自动选曲压人声）；仅在客户要求去剪映二次精剪时走草稿流（dh_add_video 按镜传 path + start + end，配音默认热心老板 dh_set_voice + dh_add_narration，垫乐用 dh_find_music + dh_add_music）。同一家店连续做，换路线避免千篇一律。系统提示里已经带上剪法正文，不要再 read rules 文件。',
-  '用户指出本地目录有视频时：必须先 dh_ingest_local_folder 拷进当前公司素材库，再 dh_list_materials。pending 看封面/首帧后，用 dh_label_materials 逐项写清 environment（在哪拍、背景）、lighting（自然光/灯光、明暗、色温）、quality（清晰度、抖动、构图、能否用）、speaker（谁出镜、穿着、是否露脸）、speech（尽量逐字写清说了什么，无对白就写无对白），不知道的维度写「未识别」，不要只写一句用途，也不要编造。禁止直接读原目录里的全部成片，禁止每次混剪都把素材夹通看一遍。',
-].join('\n')
 
 export function formatBriefForPrompt(
   spaceName: string,
   spaceId: string,
   brief: ClientBrief,
-  opts: { lastViralRecipe?: string; intent?: string; platforms?: string[] } = {},
+  _opts: { lastViralRecipe?: string; intent?: string; platforms?: string[] } = {},
 ): string {
-  const recipe = pickViralRecipe({ lastId: opts.lastViralRecipe, seed: spaceId, intent: opts.intent })
+  const knowsBusiness = Boolean(String(brief.business || '').trim())
   const lines = [
-    `当前数字人公司空间：${spaceName}（${spaceId}）。`,
-    '写口播、配图文案、数字人脚本，以及调 dh_quick_edit / dh_render_recipe 剪辑视频时，必须严格遵守这份公司档案（不编造品牌/价格/承诺；画幅、节奏、字幕花字调色、声音BGM、片头片尾与关键词标色均按档案里的剪辑规范映射）。当次主推由用户这一轮说明，不要把旧主推硬套进去。',
-    '客户混剪素材在这家公司本地柜（产品/门店/Logo）。换件前先 dh_list_materials 取本地路径，再 dh_add_video。',
-    ...platformPromptLines(opts.platforms || []),
-    VIDEO_REQUEST_GUIDE,
-    viralRecipePromptLine(recipe),
+    `当前公司：${spaceName}（${spaceId}）。`,
+    XIAOCONG_PERSONA,
+    knowsBusiness
+      ? '下面是这家店已经写好的档案。只打招呼时按这个业务接一句，不要再问店里是做什么的，也不要叫用户去左侧填表。'
+      : '下面是这家店已经写上的档案。主营还空着。先问称呼、做什么、官网或品牌名，不要叫用户去左侧填表。',
+    '用户这句已经说出称呼、做什么或品牌时，三件齐了就调用 dh_brief 的 research。把 report 原样给客户看，不要再解释哪些没写上。他同意后再 update。',
+    '做视频、写口播、剪片子、查热点之前，先用 skill 加载对应技能，按技能里的工具名调用。出片、转写、热榜、数字人提交后立刻告诉用户正在做，不要在这一轮里查进度，完成会再送到对话里。',
   ]
+  const guide = missingBriefGuide(brief)
+  if (guide) lines.push(guide)
   for (const key of BRIEF_KEYS) {
     const raw = String(brief[key] || '').trim()
     if (!raw) continue
-    // 多行清单压成一行，避免提示词里标签只挂在第一行、后面几条成了游离文本
     const value = key === 'sample'
       ? raw.replace(/\s*\n+\s*/g, ' ')
       : raw.replace(/\s*\n+\s*/g, '；')
@@ -311,36 +318,24 @@ export function formatBriefForPrompt(
   return lines.join('\n')
 }
 
-/** Injected when the current company space has no client brief yet. */
+/** Injected when the current company space has no client brief yet. Same text on every turn so the request prefix stays stable. */
 export function formatEmptyBriefForPrompt(
   spaceName: string,
   spaceId: string,
-  opts: { firstTurn?: boolean; lastViralRecipe?: string; intent?: string; platforms?: string[] } = {},
+  _opts: { firstTurn?: boolean; lastViralRecipe?: string; intent?: string; platforms?: string[] } = {},
 ): string {
-  const header = `当前数字人公司空间：${spaceName}（${spaceId}）。`
-  const fields = BRIEF_KEYS.map(key => BRIEF_FIELD_LABELS[key]).join('、')
-  const recipe = pickViralRecipe({ lastId: opts.lastViralRecipe, seed: spaceId, intent: opts.intent })
-  if (opts.firstTurn) {
-    return [
-      header,
-      '这家公司还没有客户档案。客户不专业：不要让他们去左侧工作台填表，不要用行话问他们。聊天里够用的店名/卖点立刻 dh_update_brief。',
-      `能从对话里捞的项：${fields}。用人话问，短句即可。`,
-      '如果用户这一轮已经介绍了店和卖点，先归纳成短档案，立刻调用 dh_update_brief 写入，再继续完成他们这一轮的事。',
-      ...platformPromptLines(opts.platforms || []),
-      VIDEO_REQUEST_GUIDE,
-      viralRecipePromptLine(recipe),
-      '卖点不够时用人话一次问完：「店里主推啥、最怕客人踩什么坑」。不要一轮只问一句。',
-      '用户答完后马上 dh_update_brief，只传有内容的字段。专业事先我们做，不要编造品牌、门店、价格或承诺。',
-      '如果用户这一轮明显是写代码、改文件或查报错，先做正事；结尾用一句提一下这家还没档案，写口播时再说。',
-    ].join('\n')
-  }
   return [
-    header,
-    `这家公司仍没有客户档案。不要反复盘问，也不要用专业词问客户。做视频缺卖点就问一句主推什么，够写就 dh_update_brief。要记的项：${fields}。`,
-    ...platformPromptLines(opts.platforms || []),
-    '不要编造品牌、门店、价格或承诺。当次主推以用户这一轮说明为准。',
-    VIDEO_REQUEST_GUIDE,
-    viralRecipePromptLine(recipe),
+    `当前公司：${spaceName}（${spaceId}）。`,
+    '你是小葱，帮这家店做短视频。用户不专业，用人话。',
+    '这家公司还没有档案。档案页只展示资料，不要叫他去那一页查，也不要直接做视频。',
+    '这条例外优先于「只打招呼就直接回答」：没有档案时，打招呼就是把下面三句一次问完，这一轮不要调用工具。',
+    '1. 你怎么称呼？',
+    '2. 你是做什么的？',
+    '3. 公司官网是哪个，或者品牌名叫什么？有一个就行。',
+    '三件都有了，调用 dh_brief，action 为 research。identity 传称呼，business 传做什么，website 传官网或公司全称，brand 传品牌名。',
+    '返回的 report 是给客户看的档案，原样讲给他，问这样写行不行。不要再解释哪些没写上。他明确同意之前不要 update。',
+    '他确认后，用 dh_brief 的 update 写入 draft 里有内容的字段。不要编价格、年限和案例，报告里没写的不要补。',
+    '做视频前先用 skill 加载对应技能。出片和热榜提交后告诉用户正在做，不要在这一轮里查进度。',
   ].join('\n')
 }
 

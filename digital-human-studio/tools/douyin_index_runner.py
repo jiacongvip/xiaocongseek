@@ -8,6 +8,7 @@ when `--headed` is passed and saves the session to `--save-state`.
 from __future__ import annotations
 
 import argparse
+import base64
 import json
 import os
 import re
@@ -289,11 +290,86 @@ def extract_from_dom(page) -> dict[str, Any]:
     }
 
 
+def write_qr_snapshot(qr_out_file: str, png_bytes: bytes) -> None:
+    if not qr_out_file or not png_bytes:
+        return
+    b64 = base64.b64encode(png_bytes).decode("ascii")
+    payload = json.dumps(
+        {"dataUrl": f"data:image/png;base64,{b64}", "updatedAt": int(time.time() * 1000)},
+        ensure_ascii=False,
+    )
+    target = Path(qr_out_file)
+    target.parent.mkdir(parents=True, exist_ok=True)
+    tmp = target.with_suffix(".tmp")
+    tmp.write_text(payload, encoding="utf-8")
+    os.replace(tmp, target)
+
+
+def capture_qr_to_file(page, qr_out_file: str) -> bool:
+    if not qr_out_file:
+        return False
+    try:
+        for txt in ("扫码登录", "二维码登录", "抖音扫码"):
+            tab = page.get_by_text(txt, exact=False).first
+            if tab.count() > 0 and tab.is_visible():
+                try:
+                    tab.click(timeout=1000)
+                    page.wait_for_timeout(400)
+                except Exception:
+                    pass
+                break
+    except Exception:
+        pass
+    selectors = [
+        'img[src^="data:image"]',
+        'img[class*="qr" i]',
+        'img[alt*="二维码"]',
+        'canvas[class*="qr" i]',
+        '[class*="qrcode" i] img',
+        '[class*="qrcode" i] canvas',
+        '[class*="qr-code" i] img',
+        '[class*="qr-code" i] canvas',
+    ]
+    for sel in selectors:
+        try:
+            loc = page.locator(sel)
+            cnt = min(loc.count(), 6)
+            for i in range(cnt):
+                el = loc.nth(i)
+                if not el.is_visible():
+                    continue
+                box = el.bounding_box()
+                if not box:
+                    continue
+                w, h = box.get("width", 0), box.get("height", 0)
+                if 90 <= w <= 460 and 90 <= h <= 460 and abs(w - h) <= max(w, h) * 0.25:
+                    png = el.screenshot(timeout=2500)
+                    if png and len(png) > 500:
+                        write_qr_snapshot(qr_out_file, png)
+                        return True
+        except Exception:
+            continue
+    try:
+        for sel in ('[class*="login" i]', '[class*="modal" i]', 'form'):
+            loc = page.locator(sel).first
+            if loc.count() > 0 and loc.is_visible():
+                box = loc.bounding_box()
+                if box and box.get("width", 0) >= 200 and box.get("height", 0) >= 200:
+                    png = loc.screenshot(timeout=2500)
+                    if png and len(png) > 1000:
+                        write_qr_snapshot(qr_out_file, png)
+                        return True
+    except Exception:
+        pass
+    return False
+
+
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description="Fetch Douyin Creator Arithmetic Index via Playwright")
     ap.add_argument("--keyword", default="")
     ap.add_argument("--storage-file", default="")
     ap.add_argument("--save-state", default="")
+    ap.add_argument("--qr-out-file", default="")
     ap.add_argument("--headed", action="store_true")
     ap.add_argument("--timeout-sec", type=int, default=45)
     ap.add_argument("--login-wait-sec", type=int, default=300)
@@ -309,8 +385,10 @@ def main(argv: list[str] | None = None) -> int:
     target_url = INDEX_ANALYSIS_URL.format(kw=quote(kw)) if kw else INDEX_HOME_URL
     storage_file = args.storage_file.strip()
     save_state = args.save_state.strip() or storage_file
+    qr_out_file = args.qr_out_file.strip()
+    interactive_login = bool(args.headed or qr_out_file)
 
-    if not args.headed and (not storage_file or not Path(storage_file).is_file()):
+    if not interactive_login and (not storage_file or not Path(storage_file).is_file()):
         return emit({
             "success": False,
             "code": "login_required",
@@ -348,7 +426,7 @@ def main(argv: list[str] | None = None) -> int:
             "viewport": {"width": 1366, "height": 900},
             "locale": "zh-CN",
         }
-        if storage_file and Path(storage_file).is_file():
+        if not qr_out_file and storage_file and Path(storage_file).is_file():
             ctx_kwargs["storage_state"] = storage_file
         context = browser.new_context(**ctx_kwargs)
         page = context.new_page()
@@ -364,14 +442,17 @@ def main(argv: list[str] | None = None) -> int:
         page.wait_for_timeout(2000)
         final_url = page.url or target_url
 
-        if is_login_url(final_url):
-            if not args.headed:
+        if is_login_url(final_url) or qr_out_file:
+            if not interactive_login:
                 needs_login = True
             else:
-                # Wait for user to scan QR code in visible browser
                 deadline = time.time() + max(30, args.login_wait_sec)
+                last_qr_ts = 0.0
                 while time.time() < deadline:
-                    page.wait_for_timeout(1500)
+                    if qr_out_file and (time.time() - last_qr_ts >= 2.0):
+                        capture_qr_to_file(page, qr_out_file)
+                        last_qr_ts = time.time()
+                    page.wait_for_timeout(1200)
                     cur = page.url or ""
                     if not is_login_url(cur) and "creator.douyin.com" in cur:
                         break
@@ -382,6 +463,21 @@ def main(argv: list[str] | None = None) -> int:
                     if save_state:
                         Path(save_state).parent.mkdir(parents=True, exist_ok=True)
                         context.storage_state(path=save_state)
+                    if qr_out_file:
+                        context.close()
+                        browser.close()
+                        return emit({
+                            "success": True,
+                            "authOnly": True,
+                            "keyword": kw,
+                            "sourceUrl": final_url,
+                            "collectedAt": int(time.time() * 1000),
+                            "summary": {},
+                            "trendPoints": [],
+                            "relatedKeywords": [],
+                            "hotVideos": [],
+                            "snippets": [],
+                        }, 0)
                     # Navigate to target keyword page after login
                     if "arithmetic-index" not in final_url or (kw and quote(kw) not in final_url):
                         captured.clear()

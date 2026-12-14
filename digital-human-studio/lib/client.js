@@ -95,7 +95,7 @@ window.__ModuleLoader__.load({
     const zh = {
       nav: '剪辑台',
       title: '剪辑台',
-      subtitle: '剪辑工程 · 模板出片 · 本地引擎控制台',
+      subtitle: '模型分配 · 环境检测 · 本地引擎控制台',
       loading: '加载中…',
       error: '宿主未响应',
       online: '宿主已连接',
@@ -154,7 +154,8 @@ window.__ModuleLoader__.load({
       tabHome: '主页',
       tabDrafts: '剪映草稿',
       capSkills: '技能',
-      capTools: '插件工具',
+      capToolbox: '原子工具箱',
+      capTools: '兼容旧工具',
       capEngine: '引擎（Xiaocongcut）',
       capAvatar: '数字人',
       capStyles: '花字',
@@ -336,7 +337,7 @@ window.__ModuleLoader__.load({
     // 大字入场淡入动画（与引擎 fade=t=in:st=0:d=0.45 一致，元素出现时播一次）
     {
       const st = document.createElement('style')
-      st.textContent = '@keyframes ovTextFadeIn{from{opacity:0}to{opacity:1}}'
+      st.textContent = '@keyframes ovTextFadeIn{from{opacity:0}to{opacity:1}}@keyframes xcToastIn{from{opacity:0;transform:translateY(-10px) scale(0.98)}to{opacity:1;transform:translateY(0) scale(1)}}'
       document.head.appendChild(st)
     }
     const edFontFileMap = {}   // 字体路径 -> {family, url, ok}
@@ -1032,11 +1033,14 @@ window.__ModuleLoader__.load({
     function CapabilitiesPanel(props) {
       const [data, setData] = useState(null)
       const [err, setErr] = useState('')
-      const [view, setView] = useState('engine')
+      const [view, setView] = useState('toolbox')
       const [q, setQ] = useState('')
       const [tick, setTick] = useState(0)
       const [engineLive, setEngineLive] = useState(null)
       const [tpls, setTpls] = useState([])
+      const [toolboxCatalog, setToolboxCatalog] = useState([])
+      const [toolboxHealth, setToolboxHealth] = useState(null)
+      const [showDevDetail, setShowDevDetail] = useState(false)
 
       useEffect(() => {
         let alive = true
@@ -1078,6 +1082,27 @@ window.__ModuleLoader__.load({
             if (!alive) return
             if (r.res.ok && r.data && Array.isArray(r.data.items)) setTpls(r.data.items)
           } catch (e) { /* 老版本插件没有这个路由，保持空列表 */ }
+        })()
+        return () => { alive = false }
+      }, [tick])
+
+      // 统一原子工具箱（Toolbox）：现读 /toolbox/catalog 与 /toolbox/health
+      useEffect(() => {
+        let alive = true
+        ;(async () => {
+          try {
+            const [catRes, healthRes] = await Promise.all([
+              api('/digital-human-studio/toolbox/catalog'),
+              api('/digital-human-studio/toolbox/health'),
+            ])
+            if (!alive) return
+            if (catRes.res.ok && catRes.data && Array.isArray(catRes.data.tools)) {
+              setToolboxCatalog(catRes.data.tools)
+            }
+            if (healthRes.res.ok && healthRes.data && healthRes.data.ok) {
+              setToolboxHealth(healthRes.data)
+            }
+          } catch (e) { /* 旧版后端无 toolbox 路由时保持空列表 */ }
         })()
         return () => { alive = false }
       }, [tick])
@@ -1124,27 +1149,112 @@ window.__ModuleLoader__.load({
         })()
         : VECTCUT_API
 
+      const tbHealthMap = new Map(((toolboxHealth && toolboxHealth.tools) || []).map((x) => [x.toolId, x]))
+      const tbDeps = (toolboxHealth && toolboxHealth.dependencies) || null
+
       const views = [
+        { id: 'toolbox', label: t('capToolbox'), n: toolboxCatalog.length },
         { id: 'templates', label: '模板', n: tpls.length },
-        { id: 'engine', label: t('capEngine'), n: engineRows.length },
-        { id: 'tools', label: t('capTools'), n: tools.length },
         { id: 'skills', label: t('capSkills'), n: skills.length },
         { id: 'avatar', label: t('capAvatar'), n: avatar.length },
-        { id: 'styles', label: t('capStyles'), n: styles.length },
-        { id: 'sfx', label: t('capSfx'), n: sfx.length },
+        ...(showDevDetail ? [
+          { id: 'engine', label: t('capEngine'), n: engineRows.length },
+          { id: 'tools', label: t('capTools'), n: tools.length },
+          { id: 'styles', label: t('capStyles'), n: styles.length },
+          { id: 'sfx', label: t('capSfx'), n: sfx.length },
+        ] : []),
       ]
       const cards = [
+        [toolboxCatalog.length, t('capToolbox')],
         [tpls.length, '模板'],
-        [engineRows.length, t('capEngine')],
-        [st.tools != null ? st.tools : tools.length, t('capTools')],
         [st.skills != null ? st.skills : skills.length, t('capSkills')],
-        [st.styles != null ? st.styles : styles.length, t('capStyles')],
-        [st.sfx != null ? st.sfx : sfx.length, t('capSfx')],
+        [avatar.length, t('capAvatar')],
+        ...(showDevDetail ? [
+          [engineRows.length, t('capEngine')],
+          [st.tools != null ? st.tools : tools.length, t('capTools')],
+          [st.styles != null ? st.styles : styles.length, t('capStyles')],
+          [st.sfx != null ? st.sfx : sfx.length, t('capSfx')],
+        ] : []),
       ]
 
       const row = { display: 'grid', gap: 3, padding: '9px 12px', borderTop: `1px solid ${C.border}` }
       const tag = { fontSize: 11, color: C.text3, border: `1px solid ${C.border}`, borderRadius: 20, padding: '0 6px' }
       let list = []
+
+      if (view === 'toolbox') {
+        const filteredTb = toolboxCatalog.filter((tb) => hit(tb.toolId, tb.name, tb.category, tb.description, tb.fallbackStrategy))
+        const readyCount = toolboxCatalog.filter((tb) => {
+          const stItem = tbHealthMap.get(tb.toolId)
+          return !stItem || stItem.ready
+        }).length
+        const depBadges = tbDeps
+          ? Object.values(tbDeps).map((d) => h('span', {
+              key: d.key,
+              title: d.detail || '',
+              style: {
+                fontSize: 11,
+                padding: '1px 7px',
+                borderRadius: 20,
+                border: `1px solid ${d.ok ? C.border : C.err}`,
+                color: d.ok ? C.ok : C.err,
+                background: C.bg2,
+              },
+            }, `${d.ok ? '●' : '○'} ${d.key}`))
+          : null
+
+        const headerBar = h('div', {
+          key: 'tb-kernel-bar',
+          style: { padding: '9px 12px', background: C.bg2, display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' },
+        },
+          h('span', { style: { fontSize: 12, fontWeight: 600, color: C.text } },
+            `插件内核 · ${readyCount}/${toolboxCatalog.length} 把原子工具已就绪`),
+          depBadges,
+          h('div', { style: { flex: 1 } }),
+          h('button', {
+            type: 'button',
+            onClick: () => setTick((n) => n + 1),
+            style: {
+              fontSize: 11, padding: '2px 8px', borderRadius: 6, cursor: 'pointer',
+              border: `1px solid ${C.border}`, background: C.bg1, color: C.text2,
+            },
+          }, '刷新状态'))
+
+        const tbRows = filteredTb.map((tb) => {
+          const hItem = tbHealthMap.get(tb.toolId)
+          const isReady = !hItem || hItem.ready
+          const missing = (hItem && hItem.missingRequires) || []
+          const stats = hItem && hItem.stats
+          return h('div', { key: tb.toolId, style: row },
+            h('div', { style: { display: 'flex', alignItems: 'center', gap: 7, flexWrap: 'wrap' } },
+              h('span', {
+                style: {
+                  fontSize: 10, fontWeight: 700, padding: '1px 6px', borderRadius: 4,
+                  color: '#fff', background: isReady ? C.ok : C.err,
+                },
+              }, isReady ? '就绪' : '缺依赖'),
+              h('code', { style: { fontSize: 12.5, fontWeight: 650, color: C.accent } }, tb.toolId),
+              h('strong', { style: { fontSize: 12.5, color: C.text } }, tb.name),
+              h('span', { style: tag }, `v${tb.version}`),
+              h('span', { style: tag }, tb.category),
+              stats ? h('span', { style: tag }, `调用 ${stats.calls} 次 · 成功率 ${stats.successRate}% · 均耗 ${stats.avgDurationMs}ms`) : null),
+            h('div', { style: { fontSize: 12, color: C.text2, lineHeight: 1.5, marginTop: 2 } }, tb.description),
+            h('div', { style: { fontSize: 11.5, color: C.text3, lineHeight: 1.5, display: 'flex', gap: 10, flexWrap: 'wrap' } },
+              h('span', null, `必需依赖：${(tb.requires && tb.requires.length) ? tb.requires.join(', ') : '无'}`),
+              (tb.optionalRequires && tb.optionalRequires.length)
+                ? h('span', null, `可选增强：${tb.optionalRequires.join(', ')}`)
+                : null,
+              h('span', null, `兜底：${tb.fallbackStrategy}`)),
+            !isReady && missing.length
+              ? h('div', { style: { fontSize: 11.5, color: C.err, marginTop: 2 } },
+                  `缺少依赖：${missing.map((m) => `${m.key}（${m.suggestion || m.detail}）`).join('；')}`)
+              : null)
+        })
+
+        list = toolboxCatalog.length
+          ? [headerBar, ...tbRows]
+          : [h('div', { key: 'tb-empty', style: { padding: 18, fontSize: 12, color: C.text3 } },
+              '暂未读取到原子工具箱清单，请确认已重启 Xiaocongseek 加载最新插件内核')]
+      } else
 
       if (view === 'templates') {
         list = tpls.length ? tpls.map((tp, i) => h('div', { key: String(tp.slug || i), style: row },
@@ -1248,6 +1358,21 @@ window.__ModuleLoader__.load({
             v.label,
             h('span', { style: { fontSize: 11, color: C.text3 } }, v.n))),
           h('div', { style: { flex: 1 } }),
+          h('button', {
+            type: 'button',
+            onClick: () => {
+              setShowDevDetail((prev) => {
+                const next = !prev
+                if (!next && (view === 'engine' || view === 'tools' || view === 'styles' || view === 'sfx')) setView('toolbox')
+                return next
+              })
+            },
+            style: {
+              fontSize: 11, padding: '4px 8px', borderRadius: 6, cursor: 'pointer',
+              border: `1px solid ${C.border}`, background: showDevDetail ? C.bg2 : 'transparent',
+              color: C.text3, whiteSpace: 'nowrap',
+            },
+          }, showDevDetail ? '收起底层明细 ▾' : `底层明细 (${engineRows.length + tools.length + styles.length + sfx.length}) ▸`),
           h('input', {
             value: q, onChange: (e) => setQ(e.target.value), placeholder: t('capSearch'),
             style: inputStyle({ width: 190, fontSize: 12 }),
@@ -1292,6 +1417,8 @@ window.__ModuleLoader__.load({
       const [loading, setLoading] = useState(false)
       const [progressMap, setProgressMap] = useState({})
       const [nowTick, setNowTick] = useState(() => Date.now())
+      const [aiGuideBusy, setAiGuideBusy] = useState('')
+      const [copiedTip, setCopiedTip] = useState(false)
 
       const refresh = async () => {
         setLoading(true)
@@ -1350,6 +1477,62 @@ window.__ModuleLoader__.load({
           setBusy('')
           await pollProgress()
           await refresh()
+        }
+      }
+
+      const fetchInstallGuide = async () => {
+        const { data: d } = await api('/digital-human-studio/setup/install-guide')
+        if (!d || !d.success) throw new Error((d && d.error) || '获取环境安装指南失败')
+        return d
+      }
+
+      const copyGuideText = async (text) => {
+        if (navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
+          await navigator.clipboard.writeText(text)
+          return
+        }
+        throw new Error('当前环境不支持剪贴板写入')
+      }
+
+      const openAiInstallDialog = async () => {
+        setAiGuideBusy('ask')
+        setMsg('')
+        try {
+          const guide = await fetchInstallGuide()
+          const prompt = guide.inAppPrompt || guide.aiPrompt || ''
+          if (!prompt) throw new Error('未生成安装提示词')
+          const askFn = window.__xiaocongAskAi
+          if (typeof askFn === 'function') {
+            await askFn(prompt)
+          } else {
+            await copyGuideText(prompt)
+            setCopiedTip(true)
+            setTimeout(() => setCopiedTip(false), 2400)
+            setMsg('当前窗口不支持直接跳转对话，已把安装提示词复制到剪贴板，可直接粘贴到 AI 对话框。')
+          }
+        } catch (e) {
+          setMsg('打开 AI 对话失败：' + ((e && e.message) || e))
+        } finally {
+          setAiGuideBusy('')
+        }
+      }
+
+      const copyExternalAiPrompt = async () => {
+        setAiGuideBusy('copy')
+        setMsg('')
+        try {
+          const guide = await fetchInstallGuide()
+          const prompt = guide.externalPrompt || guide.aiPrompt || ''
+          if (!prompt) throw new Error('未生成外部 AI 提示词')
+          await copyGuideText(prompt)
+          setCopiedTip(true)
+          setTimeout(() => setCopiedTip(false), 2400)
+          const mcpInfo = (guide.endpoints && guide.endpoints.mcpUrl) ? `，MCP 地址 ${guide.endpoints.mcpUrl}` : ''
+          setMsg(`已复制环境安装提示词（含本机路径与实时检测结果${mcpInfo}），直接粘贴给豆包 / WorkBuddy 即可。`)
+        } catch (e) {
+          setMsg('复制提示词失败：' + ((e && e.message) || e))
+        } finally {
+          setAiGuideBusy('')
         }
       }
 
@@ -1469,6 +1652,8 @@ window.__ModuleLoader__.load({
           }, blocking.length ? `${blocking.length} 项必须项未就绪` : '核心功能可运行'),
           h('div', { style: { fontSize: 10.5, color: C.text3 } }, `已就绪 ${okCount}/${total}`),
           h('div', { style: { flex: 1 } }),
+          btn(aiGuideBusy === 'ask' ? '正在打开对话…' : '让 AI 帮我装', () => openAiInstallDialog(), { disabled: !!aiGuideBusy }),
+          btn(copiedTip ? '已复制提示词' : (aiGuideBusy === 'copy' ? '生成中…' : '复制给外部 AI'), () => copyExternalAiPrompt(), { disabled: !!aiGuideBusy }),
           btn(loading ? '检测中…' : '重新检测', () => refresh(), { disabled: loading || !!busy }),
           installable.length ? btn(`安装缺失（${installable.length}）`, async () => {
             for (const it of installable) { await install(it.key) }
@@ -2045,32 +2230,408 @@ window.__ModuleLoader__.load({
       return h('div', { style: { display: 'grid', gap: 12 } }, accountCard, statCard, worksCard, recentCard)
     }
 
+    const QB_MODEL_NODES = [
+      { key: 'topic', label: '选题与热词衍生', desc: 'Step 4 搜索关键词扩展、候选选题生成', kind: 'chat' },
+      { key: 'copy', label: '口播与多平台文案', desc: 'Step 4 爆款仿写、5 种原创文案、抖音/小红书/视频号正文', kind: 'chat' },
+      { key: 'legal', label: '广告法合规审核', desc: 'Step 4 AI 语义合规检查与违禁词替换建议', kind: 'chat' },
+      { key: 'planDirector', label: '方案策划与改稿导演', desc: 'Step 3/6 母版路由选择与用户打回改稿方案', kind: 'chat' },
+      { key: 'editDirector', label: '剪辑分镜与素材导演', desc: 'Step 7 AI 导演编排镜头版式、贴纸、空镜与在线素材检索词', kind: 'chat' },
+      { key: 'visionTagger', label: '公司图片视觉打标', desc: 'Step 7 识别公司实拍图内容，需选择支持视觉识图的模型（如 gpt-4o / gemini / qwen-vl）', kind: 'chat' },
+      { key: 'coverTitle', label: '标题与多平台发布文案', desc: 'Step 8 生成抖音/小红书/视频号标题、发布正文、话题标签与封面大字', kind: 'chat' },
+      { key: 'coverImage', label: '封面图片生成模型', desc: 'Step 8 AI 生成封面图与作品库重画封面，需选择生图模型（如 gpt-image / seedream / flux）', kind: 'image' },
+    ]
+
+    function QuickBuildModelRoutingPanel() {
+      const [loading, setLoading] = useState(true)
+      const [refreshing, setRefreshing] = useState(false)
+      const [savingScope, setSavingScope] = useState('') // '' | 'models' | 'reset' | 'stock'
+      const [savedModels, setSavedModels] = useState(false)
+      const [savedStock, setSavedStock] = useState(false)
+      const [models, setModels] = useState([])
+      const [imageModels, setImageModels] = useState([])
+      const [imageModelsNote, setImageModelsNote] = useState('')
+      const [defaultModel, setDefaultModel] = useState('')
+      const [routing, setRouting] = useState({})
+      const [savedRouting, setSavedRouting] = useState({})
+      const [pexelsKey, setPexelsKey] = useState('')
+      const [pixabayKey, setPixabayKey] = useState('')
+      const [savedStockKeys, setSavedStockKeys] = useState({ pexels: '', pixabay: '' })
+      const [showPexels, setShowPexels] = useState(false)
+      const [showPixabay, setShowPixabay] = useState(false)
+      const [err, setErr] = useState('')
+      const [toast, setToast] = useState(null)
+
+      const toastTimerRef = useRef(null)
+      const modelsSavedTimerRef = useRef(null)
+      const stockSavedTimerRef = useRef(null)
+
+      const showToast = useCallback((tone, title, detail) => {
+        if (toastTimerRef.current) clearTimeout(toastTimerRef.current)
+        setToast({ id: Date.now(), tone, title, detail })
+        toastTimerRef.current = setTimeout(() => setToast(null), 3000)
+      }, [])
+
+      useEffect(() => () => {
+        if (toastTimerRef.current) clearTimeout(toastTimerRef.current)
+        if (modelsSavedTimerRef.current) clearTimeout(modelsSavedTimerRef.current)
+        if (stockSavedTimerRef.current) clearTimeout(stockSavedTimerRef.current)
+      }, [])
+
+      const load = async (forceRefresh = false) => {
+        if (forceRefresh) setRefreshing(true)
+        else setLoading(true)
+        setErr('')
+        try {
+          const { data } = await api(`/digital-human-studio/quick-build/model-routing${forceRefresh ? '?refresh=1' : ''}`)
+          if (data && data.success) {
+            const list = Array.isArray(data.availableModels) ? data.availableModels : []
+            const imgList = Array.isArray(data.availableImageModels) ? data.availableImageModels : []
+            const nextRouting = data.routing && typeof data.routing === 'object' ? data.routing : {}
+            const nextPexels = String(data.stockKeys?.pexelsApiKey || '')
+            const nextPixabay = String(data.stockKeys?.pixabayApiKey || '')
+            setModels(list)
+            setImageModels(imgList)
+            setImageModelsNote(String(data.imageModelsNote || ''))
+            setDefaultModel(String(data.defaultModel || ''))
+            setRouting(nextRouting)
+            setSavedRouting(nextRouting)
+            setPexelsKey(nextPexels)
+            setPixabayKey(nextPixabay)
+            setSavedStockKeys({ pexels: nextPexels, pixabay: nextPixabay })
+            if (forceRefresh) {
+              const srcLabel = data.source === 'dsh-settings'
+                ? '已同步「设置 → 模型」目录'
+                : (data.source === 'live' ? '已从账号实时同步' : '已读取本地配置')
+              showToast('info', '模型列表已刷新', `${srcLabel}，共 ${list.length} 个文本模型、${imgList.length} 个生图模型`)
+            }
+          } else {
+            const msg = String(data?.error || '读取模型路由配置失败')
+            setErr(msg)
+            if (forceRefresh) showToast('err', '刷新失败', msg)
+          }
+        } catch (e) {
+          const msg = e?.message || '读取模型路由配置失败'
+          setErr(msg)
+          if (forceRefresh) showToast('err', '刷新失败', msg)
+        } finally {
+          setLoading(false)
+          setRefreshing(false)
+        }
+      }
+
+      useEffect(() => { void load(false) }, [])
+
+      const saveModels = async (nextRouting = routing, isReset = false) => {
+        setSavingScope(isReset ? 'reset' : 'models')
+        setErr('')
+        try {
+          const { data } = await api('/digital-human-studio/quick-build/model-routing', {
+            method: 'POST',
+            body: JSON.stringify({ routing: nextRouting }),
+          })
+          if (data && data.success) {
+            const confirmed = data.routing && typeof data.routing === 'object' ? data.routing : {}
+            setRouting(confirmed)
+            setSavedRouting(confirmed)
+            if (!isReset) {
+              if (modelsSavedTimerRef.current) clearTimeout(modelsSavedTimerRef.current)
+              setSavedModels(true)
+              modelsSavedTimerRef.current = setTimeout(() => setSavedModels(false), 2400)
+              showToast('ok', '保存成功', 'AI 节点模型分配已保存，下次快速构建立即生效')
+            } else {
+              setSavedModels(false)
+              showToast('ok', '已恢复默认', `全部 ${QB_MODEL_NODES.length} 个节点已恢复跟随默认模型`)
+            }
+          } else {
+            const msg = String(data?.error || '保存失败')
+            setErr(msg)
+            showToast('err', '保存失败', msg)
+          }
+        } catch (e) {
+          const msg = e?.message || '保存失败'
+          setErr(msg)
+          showToast('err', '保存失败', msg)
+        } finally {
+          setSavingScope('')
+        }
+      }
+
+      const saveStock = async () => {
+        setSavingScope('stock')
+        setErr('')
+        try {
+          const nextPexels = pexelsKey.trim()
+          const nextPixabay = pixabayKey.trim()
+          const { data } = await api('/digital-human-studio/quick-build/model-routing', {
+            method: 'POST',
+            body: JSON.stringify({
+              pexelsApiKey: nextPexels,
+              pixabayApiKey: nextPixabay,
+            }),
+          })
+          if (data && data.success) {
+            const confirmedPexels = String(data.stockKeys?.pexelsApiKey || '')
+            const confirmedPixabay = String(data.stockKeys?.pixabayApiKey || '')
+            setPexelsKey(confirmedPexels)
+            setPixabayKey(confirmedPixabay)
+            setSavedStockKeys({ pexels: confirmedPexels, pixabay: confirmedPixabay })
+            if (stockSavedTimerRef.current) clearTimeout(stockSavedTimerRef.current)
+            setSavedStock(true)
+            stockSavedTimerRef.current = setTimeout(() => setSavedStock(false), 2400)
+            showToast('ok', '素材源配置已保存', '免费素材库 Key 已更新，下次剪辑补位自动生效')
+          } else {
+            const msg = String(data?.error || '保存素材源配置失败')
+            setErr(msg)
+            showToast('err', '保存失败', msg)
+          }
+        } catch (e) {
+          const msg = e?.message || '保存素材源配置失败'
+          setErr(msg)
+          showToast('err', '保存失败', msg)
+        } finally {
+          setSavingScope('')
+        }
+      }
+
+      const busy = Boolean(savingScope)
+      const customCount = QB_MODEL_NODES.filter((n) => Boolean(String(routing[n.key] || '').trim())).length
+      const modelsDirty = QB_MODEL_NODES.some((n) => String(routing[n.key] || '').trim() !== String(savedRouting[n.key] || '').trim())
+      const stockDirty = pexelsKey.trim() !== savedStockKeys.pexels || pixabayKey.trim() !== savedStockKeys.pixabay
+      const configuredStockList = [
+        savedStockKeys.pexels ? 'Pexels' : '',
+        savedStockKeys.pixabay ? 'Pixabay' : '',
+      ].filter(Boolean)
+
+      const selectStyle = consoleInputStyle({ width: '100%', height: 32, padding: '0 8px', fontSize: 12, fontFamily: mono })
+      const cardBase = {
+        display: 'grid', gap: 10, padding: 14, borderRadius: 12,
+        background: C.bg1, border: `1px solid ${C.border}`,
+      }
+      const hintStyle = { fontSize: 12, color: C.text3, lineHeight: 1.6 }
+      const savedBtnStyle = {
+        background: C.ok,
+        color: '#06150e',
+        border: 'none',
+        transition: 'background 0.18s ease, color 0.18s ease',
+      }
+      const eyeBtnStyle = {
+        position: 'absolute', right: 6, top: '50%', transform: 'translateY(-50%)',
+        background: 'transparent', border: 'none', color: C.text3, cursor: 'pointer',
+        fontSize: 11, padding: '2px 6px', borderRadius: 4,
+      }
+
+      const toastPalette = toast
+        ? (toast.tone === 'ok'
+          ? { border: 'rgba(62,207,142,0.42)', badgeBg: 'rgba(62,207,142,0.18)', badgeFg: C.ok, icon: '✓' }
+          : toast.tone === 'err'
+            ? { border: 'rgba(248,81,73,0.45)', badgeBg: 'rgba(248,81,73,0.18)', badgeFg: C.err, icon: '!' }
+            : { border: 'rgba(110,168,255,0.42)', badgeBg: C.accentSoft, badgeFg: C.accent, icon: 'i' })
+        : null
+
+      return h('div', { style: { display: 'grid', gap: 12 } },
+        toast && h('div', {
+          key: toast.id,
+          role: 'status',
+          'aria-live': 'polite',
+          style: {
+            position: 'fixed', top: 20, right: 24, zIndex: 9999,
+            display: 'flex', alignItems: 'flex-start', gap: 10,
+            minWidth: 270, maxWidth: 400, padding: '12px 14px', borderRadius: 12,
+            background: 'rgba(20, 24, 31, 0.96)', backdropFilter: 'blur(12px)',
+            border: `1px solid ${toastPalette.border}`,
+            boxShadow: '0 12px 32px rgba(0,0,0,0.48)',
+            animation: 'xcToastIn 0.2s cubic-bezier(0.16, 1, 0.3, 1)',
+          },
+        },
+          h('span', {
+            style: {
+              width: 22, height: 22, borderRadius: 999, flexShrink: 0, marginTop: 1,
+              display: 'inline-flex', alignItems: 'center', justifyContent: 'center',
+              fontSize: 12, fontWeight: 700,
+              background: toastPalette.badgeBg, color: toastPalette.badgeFg,
+            },
+          }, toastPalette.icon),
+          h('div', { style: { flex: 1, minWidth: 0, display: 'grid', gap: 2 } },
+            h('div', { style: { fontSize: 13, fontWeight: 600, color: C.text, lineHeight: 1.4 } }, toast.title),
+            toast.detail && h('div', { style: { fontSize: 12, color: C.text2, lineHeight: 1.45 } }, toast.detail),
+          ),
+          h('button', {
+            type: 'button',
+            'aria-label': '关闭提示',
+            onClick: () => setToast(null),
+            style: {
+              background: 'transparent', border: 'none', color: C.text3,
+              cursor: 'pointer', fontSize: 15, lineHeight: 1, padding: '2px 4px', flexShrink: 0,
+            },
+          }, '×'),
+        ),
+        h('div', { style: cardBase },
+          h('div', { style: { display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 10, flexWrap: 'wrap' } },
+            h('div', { style: { display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' } },
+              h('strong', { style: { fontSize: 13 } }, '快速构建 AI 节点模型分配'),
+              h(Pill, { tone: customCount > 0 ? 'info' : 'ok' },
+                customCount > 0 ? `已自定义 ${customCount}/${QB_MODEL_NODES.length} 节点` : `全部跟随默认（${defaultModel || '自动'}）`),
+              modelsDirty && h(Pill, { tone: 'warn' }, '有未保存更改'),
+            ),
+            h('div', { style: { display: 'flex', alignItems: 'center', gap: 8 } },
+              h(Btn, { disabled: loading || refreshing || busy, onClick: () => void load(true) },
+                refreshing ? '刷新中…' : `刷新模型${models.length ? `（${models.length}）` : ''}`),
+              h(Btn, {
+                disabled: busy || loading || refreshing || (customCount === 0 && !modelsDirty),
+                onClick: () => {
+                  setRouting({})
+                  void saveModels({}, true)
+                },
+              }, savingScope === 'reset' ? '恢复中…' : '恢复自动默认'),
+              h(Btn, {
+                primary: true,
+                disabled: busy || loading || refreshing,
+                onClick: () => void saveModels(routing, false),
+                style: savedModels ? { ...savedBtnStyle, minWidth: 88 } : { minWidth: 88, transition: 'background 0.18s ease, color 0.18s ease' },
+              }, savingScope === 'models' ? '保存中…' : (savedModels ? '✓ 已保存' : '保存配置')),
+            ),
+          ),
+          h('div', { style: hintStyle },
+            `可为快速构建里的 ${QB_MODEL_NODES.length} 个 AI 节点分别指定调用模型（文本模型同步自「设置 → 模型」，生图模型同步自小葱 API 生图渠道）；留空则自动跟随默认模型。`),
+          err && h('div', {
+            role: 'alert',
+            style: {
+              fontSize: 12, color: C.err, padding: '8px 10px', borderRadius: 8,
+              background: 'rgba(248,81,73,0.1)', border: '1px solid rgba(248,81,73,0.28)',
+            },
+          }, err),
+          loading
+            ? h('div', { style: hintStyle }, '正在读取可用模型列表…')
+            : h('div', { style: { display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(360px, 1fr))', gap: 10 } },
+                QB_MODEL_NODES.map((node) => {
+                  const isImg = node.kind === 'image'
+                  const pool = isImg ? imageModels : models
+                  const cur = String(routing[node.key] || '')
+                  const opts = cur && !pool.includes(cur) ? [cur, ...pool] : pool
+                  return h('div', {
+                    key: node.key,
+                    style: {
+                      display: 'grid', gap: 6,
+                      padding: '10px 12px', borderRadius: 10, background: C.bg2, border: `1px solid ${C.border}`,
+                    },
+                  },
+                    h('div', { style: { display: 'grid', gap: 2 } },
+                      h('div', { style: { display: 'flex', alignItems: 'center', gap: 6 } },
+                        h('span', { style: { fontSize: 12.5, fontWeight: 600, color: C.text } }, node.label),
+                        isImg && h(Pill, { tone: imageModels.length ? 'info' : 'warn' }, imageModels.length ? `${imageModels.length} 个生图模型` : '未检测到生图模型'),
+                      ),
+                      h('span', { style: { fontSize: 11, color: C.text2 } }, node.desc),
+                    ),
+                    h('select', {
+                      value: cur,
+                      onChange: (e) => {
+                        setSavedModels(false)
+                        setRouting((prev) => ({ ...prev, [node.key]: e.target.value }))
+                      },
+                      style: selectStyle,
+                    },
+                      h('option', { value: '' }, isImg
+                        ? (imageModels[0] ? `自动（首选生图：${imageModels[0]}）` : '自动（暂未检测到生图模型）')
+                        : `自动（跟随默认：${defaultModel || '系统推荐'}）`),
+                      opts.map((m) => h('option', { key: m, value: m }, m)),
+                    ),
+                    isImg && !imageModels.length && imageModelsNote && h('span', { style: { fontSize: 11, color: C.warn } }, imageModelsNote),
+                  )
+                }),
+              ),
+        ),
+        h('div', { style: cardBase },
+          h('div', { style: { display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 10, flexWrap: 'wrap' } },
+            h('div', { style: { display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' } },
+              h('strong', { style: { fontSize: 13 } }, '免费在线素材库 Key（选填）'),
+              h(Pill, { tone: configuredStockList.length > 0 ? 'ok' : 'mute' },
+                configuredStockList.length > 0 ? `已配置 ${configuredStockList.join(' + ')}` : '未配置（仅使用 Openverse）'),
+              stockDirty && h(Pill, { tone: 'warn' }, '有未保存更改'),
+            ),
+            h(Btn, {
+              primary: true,
+              disabled: busy || loading,
+              onClick: () => void saveStock(),
+              style: savedStock ? { ...savedBtnStyle, minWidth: 120 } : { minWidth: 120, transition: 'background 0.18s ease, color 0.18s ease' },
+            }, savingScope === 'stock' ? '保存中…' : (savedStock ? '✓ 已保存' : '保存素材源配置')),
+          ),
+          h('div', { style: hintStyle },
+            '严格遵循「本地素材优先 → 免费图库 API 其次」，不使用付费 AI 生图。不填 Key 也可零成本使用 Openverse 免费商用图库；填写 Pexels / Pixabay 免费 Key 后可额外检索 1080P 免费实拍视频空镜。'),
+          h('div', { style: { display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(260px, 1fr))', gap: 10 } },
+            h(Field, { label: 'Pexels API Key（免费）' },
+              h('div', { style: { position: 'relative' } },
+                h('input', {
+                  type: showPexels ? 'text' : 'password',
+                  value: pexelsKey,
+                  placeholder: '留空则跳过 Pexels',
+                  onChange: (e) => {
+                    setSavedStock(false)
+                    setPexelsKey(e.target.value)
+                  },
+                  style: consoleInputStyle({ width: '100%', paddingRight: 48, fontFamily: mono, fontSize: 12 }),
+                }),
+                pexelsKey && h('button', {
+                  type: 'button',
+                  onClick: () => setShowPexels((v) => !v),
+                  style: eyeBtnStyle,
+                }, showPexels ? '隐藏' : '显示'),
+              ),
+            ),
+            h(Field, { label: 'Pixabay API Key（免费）' },
+              h('div', { style: { position: 'relative' } },
+                h('input', {
+                  type: showPixabay ? 'text' : 'password',
+                  value: pixabayKey,
+                  placeholder: '留空则跳过 Pixabay',
+                  onChange: (e) => {
+                    setSavedStock(false)
+                    setPixabayKey(e.target.value)
+                  },
+                  style: consoleInputStyle({ width: '100%', paddingRight: 48, fontFamily: mono, fontSize: 12 }),
+                }),
+                pixabayKey && h('button', {
+                  type: 'button',
+                  onClick: () => setShowPixabay((v) => !v),
+                  style: eyeBtnStyle,
+                }, showPixabay ? '隐藏' : '显示'),
+              ),
+            ),
+          ),
+        ),
+      )
+    }
+
     function ConsoleBody() {
       const s = useConsoleState()
       const [tab, setTab] = useState(() => {
         try {
-          if (sessionStorage.getItem('xcOpenSetupTab') === '1') {
+          const flag = sessionStorage.getItem('xcOpenSetupTab')
+          if (flag === 'env') {
             sessionStorage.removeItem('xcOpenSetupTab')
-            return 'settings'
+            return 'env'
+          }
+          if (flag === '1') {
+            sessionStorage.removeItem('xcOpenSetupTab')
+            return 'models'
           }
         } catch {}
-        return 'projects'
+        return 'models'
       })
       const [setupBlockingCount, setSetupBlockingCount] = useState(0)
-      const [advSettingsOpen, setAdvSettingsOpen] = useState(false)
+      const [advSettingsOpen, setAdvSettingsOpen] = useState(true)
       const [capsOpen, setCapsOpen] = useState(false)
 
-      // 响应启动弹窗的「前往安装环境」事件，直接切到「设置与环境」页
+      // 响应工作台「设置」或启动弹窗「前往安装环境」事件
       useEffect(() => {
         const onOpenSetup = () => {
           try { sessionStorage.removeItem('xcOpenSetupTab') } catch {}
-          setTab('settings')
+          setTab('models')
         }
         window.addEventListener('xiaocong:open-setup', onOpenSetup)
         return () => window.removeEventListener('xiaocong:open-setup', onOpenSetup)
       }, [])
 
-      // 首次进剪辑台：环境缺必须项时自动落到「设置与环境」页，并标红提醒
+      // 首次进剪辑台：环境缺必须项时自动落到「环境检测」页，并标红提醒
       useEffect(() => {
         let stop = false
         ;(async () => {
@@ -2084,7 +2645,7 @@ window.__ModuleLoader__.load({
               if (sessionStorage.getItem('xcSetupJumped') === '1') return
               sessionStorage.setItem('xcSetupJumped', '1')
             } catch {}
-            setTab('settings')
+            setTab('env')
           } catch {}
         })()
         return () => { stop = true }
@@ -2796,7 +3357,9 @@ window.__ModuleLoader__.load({
         { label: '1:1 方形', w: 1080, h: 1080 },
       ]
 
-      const panelSettings = h('div', { style: { display: 'grid', gap: 12 } },
+      const panelModels = h(QuickBuildModelRoutingPanel)
+
+      const panelEnv = h('div', { style: { display: 'grid', gap: 12 } },
         h('div', { style: cardBase },
           h('strong', { style: { fontSize: 13 } }, t('engineTitle')),
           h('div', { style: { display: 'flex', gap: 8, flexWrap: 'wrap', alignItems: 'center' } },
@@ -2822,6 +3385,9 @@ window.__ModuleLoader__.load({
             if (d && Array.isArray(d.blockingMissing)) setSetupBlockingCount(d.blockingMissing.length)
           },
         }),
+      )
+
+      const panelSettings = h('div', { style: { display: 'grid', gap: 12 } },
         h('div', { style: cardBase },
           h('strong', { style: { fontSize: 13 } }, '默认画布尺寸'),
           h('div', { style: { display: 'flex', gap: 8, flexWrap: 'wrap' } },
@@ -2889,7 +3455,7 @@ window.__ModuleLoader__.load({
             style: { display: 'flex', alignItems: 'center', gap: 8, cursor: 'pointer' },
             onClick: () => setCapsOpen((v) => !v),
           },
-            h('strong', { style: { fontSize: 13 } }, '能力与接口清单（模板 / 工具 / 花字 / 音效）'),
+            h('strong', { style: { fontSize: 13 } }, '能力与接口清单（原子工具箱 / 模板 / 技能 / 数字人）'),
             h('span', { style: { fontSize: 11, color: C.text3 } }, capsOpen ? '· 收起' : '· 展开'),
           ),
           capsOpen && h('div', { style: { paddingTop: 6 } },
@@ -3591,15 +4157,14 @@ window.__ModuleLoader__.load({
       )
 
       const tabs = [
-        { id: 'projects', label: '剪辑工程', badge: edProjects.length || '' },
-        { id: 'render', label: t('tabRender') },
-        { id: 'drafts', label: t('tabDrafts'), badge: s.drafts.length || '' },
+        { id: 'models', label: '模型与素材' },
         {
-          id: 'settings',
-          label: t('tabSettings'),
+          id: 'env',
+          label: '环境检测',
           badge: setupBlockingCount > 0 ? `缺 ${setupBlockingCount} 项` : '',
           tone: setupBlockingCount > 0 ? 'err' : undefined,
         },
+        { id: 'settings', label: '基础设置' },
       ]
 
       // ─────────────── 剪辑（轻剪辑时间线） ───────────────
@@ -10742,10 +11307,12 @@ window.__ModuleLoader__.load({
         ),
       )
 
-      const panel = tab === 'projects' ? panelProjects
-        : tab === 'render' ? panelRender
-          : tab === 'drafts' ? panelDrafts
-            : panelSettings
+      const panel = tab === 'models' ? panelModels
+        : tab === 'env' ? panelEnv
+          : tab === 'projects' ? panelProjects
+            : tab === 'render' ? panelRender
+              : tab === 'drafts' ? panelDrafts
+                : panelSettings
 
       return h('div', {
         style: {
@@ -10767,6 +11334,10 @@ window.__ModuleLoader__.load({
           },
           'data-dsh-part': 'topbar',
         },
+          h(Btn, {
+            onClick: () => window.dispatchEvent(new CustomEvent('xiaocong:open-workbench')),
+            style: { marginRight: 2 },
+          }, '← 返回工作台'),
           h('div', {
             style: {
               width: 32, height: 32, borderRadius: 8, display: 'grid', placeItems: 'center',
@@ -10782,7 +11353,6 @@ window.__ModuleLoader__.load({
             `${t('xiaocongcut')} · ${s.xiaocongcut?.online ? t('vcOnline') : (s.xiaocongcut ? t('vcOffline') : t('loading'))}`),
           !vcOnline && h(Btn, { onClick: s.startEngine, disabled: s.busy }, t('startEngine')),
           h(Btn, { onClick: () => { s.refresh(); refreshProjects() }, disabled: s.busy }, t('refresh')),
-          h(Btn, { primary: true, onClick: () => setTab('editor') }, '进入时间线剪辑'),
         ),
 
         h(TabBar, { active: tab, onChange: setTab, items: tabs }),
@@ -10832,13 +11402,7 @@ window.__ModuleLoader__.load({
             locale: NS,
           }, StudioPage))
 
-          ctx.slots.inject('sidebar.panellist', () => ctx.slots.register({
-            name: 'sidebar.panellist',
-            id: PANEL_ID,
-            order: 20,
-            label: () => bound('nav'),
-            locale: NS,
-          }, StudioIcon))
+          // 外层左侧栏已收起「剪辑台」入口，统一由工作台左侧栏底部「设置」按钮进入
 
         } catch (e) {
           console.error('[digital-human-studio] apply failed:', e)

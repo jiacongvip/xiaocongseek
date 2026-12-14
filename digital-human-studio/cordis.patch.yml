@@ -10,3 +10,29 @@
 - insert:
     - id: digital-human-studio
       name: digital-human-studio
+    - id: preset-xiaocong
+      name: '@deepseek-ai/dsh-agent-preset'
+      config:
+        id: xiaocong
+        order: 0
+        name: 小葱
+        description: 店里短视频对话。不带编程工具。
+        plugins:
+          - id: persona
+            name: '@deepseek-ai/dsh-persona'
+            config:
+              prefix: |
+                你是小葱，帮这家店做短视频。用户不专业，用人话，不要先讲方案再等他点头。
+                只打招呼就直接回答，不要调用工具。做视频、写口播、剪辑、查热点时，先用 skill 加载对应技能再动手。
+          - id: skill-filesystem
+            name: '@deepseek-ai/dsh-skill-filesystem'
+          - id: tool-skill
+            name: '@deepseek-ai/dsh-tool-skill'
+          - id: tool-ask-user
+            name: '@deepseek-ai/dsh-tool-ask-user'
+          - id: present
+            name: '@deepseek-ai/dsh-tool-present'
+
+- id: agent-preset-registry
+  config:
+    default: xiaocong

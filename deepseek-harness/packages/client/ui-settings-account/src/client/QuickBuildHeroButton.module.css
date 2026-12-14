@@ -1,0 +1,52 @@
+.layer {
+  display: contents;
+}
+
+.dock {
+  position: absolute;
+  top: 12px;
+  right: 24px;
+  z-index: 5;
+  display: flex;
+  align-items: center;
+}
+
+.button {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 32px;
+  padding: 0 13px 0 11px;
+  border: 1px solid var(--dsw-alias-border-l3);
+  border-radius: 999px;
+  background: var(--dsw-alias-bg-elevated, var(--dsw-alias-bg-base));
+  color: var(--dsw-alias-label-primary);
+  font-size: 13px;
+  line-height: 20px;
+  font-weight: 500;
+  white-space: nowrap;
+  cursor: pointer;
+  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.05);
+  transition: background-color 140ms ease, border-color 140ms ease, transform 140ms ease;
+}
+
+@media (hover: hover) {
+  .button:hover {
+    background: var(--dsw-alias-interactive-bg-hover);
+    border-color: var(--dsw-alias-border-l4, var(--dsw-alias-border-l3));
+  }
+}
+
+.button:active {
+  transform: scale(0.98);
+}
+
+.icon {
+  flex: none;
+  color: var(--dsw-alias-state-business-primary, currentColor);
+}
+
+.arrow {
+  flex: none;
+  color: var(--dsw-alias-label-caption);
+}

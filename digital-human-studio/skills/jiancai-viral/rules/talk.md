@@ -25,4 +25,4 @@
 - 口播不要念参数表；一句卖点，一句人话。
 - 垫的产品/门店镜 `volume: 0`，避免和人声打架。
 - 出镜镜按说话完整句切，不要切在半句。
-- 每镜 `dh_add_video` 带 `start`/`end`。
+- 每镜 `dh_draft（action 为 add_video）` 带 `start`/`end`。

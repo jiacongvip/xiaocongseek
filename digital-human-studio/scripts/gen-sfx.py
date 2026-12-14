@@ -248,6 +248,141 @@ def build_library():
     ld[-int(0.08 * SR):] *= np.linspace(1, 0, int(0.08 * SR))
     lib['loading'] = norm(ld, 0.36)
 
+    # ---------- 以下为爆款口播常用 13 个高频音效（必须追加在末尾以保持原有 rng 音色）----------
+
+    # 1. 齿轮转动声（机械齿牙连续轻哒）
+    n = int(0.58 * SR)
+    gr = np.zeros(n)
+    for k in range(11):
+        o = int(k * 0.048 * SR)
+        L = int(0.022 * SR)
+        seg = hp(noise(0.022)) * env_exp(L, 260) * 0.55 + sine_sweep(1900 + k * 28, 1200, 0.022, 220) * 0.6
+        end = min(n, o + L)
+        gr[o:end] += seg[:end - o] * (0.75 + 0.25 * (k % 2))
+    lib['gear_tick'] = norm(onepole_lp(gr, 5200), 0.52)
+
+    # 2. 回忆刷一下（柔和反向风扫 + 轻亮泛音）
+    n = int(0.62 * SR)
+    fb_fc = np.concatenate([np.geomspace(220, 4800, int(n * 0.72)), np.geomspace(4800, 900, n - int(n * 0.72))])
+    fb = onepole_lp(noise(0.62), fb_fc) * bell(n, 0.72) * 0.85
+    fb += np.sin(2 * np.pi * np.cumsum(np.geomspace(520, 1480, n)) / SR) * bell(n, 0.75) * 0.28
+    lib['flashback_swipe'] = norm(fb, 0.62)
+
+    # 3. 键盘打字长音效（自然节奏连续机械敲击）
+    n = int(1.35 * SR)
+    kb = np.zeros(n)
+    pos = 0.02
+    while pos < 1.24:
+        o = int(pos * SR)
+        L = int(0.018 * SR)
+        f0 = rng.uniform(2100, 3100)
+        seg = hp(noise(0.018)) * env_exp(L, 340) * 0.65 + sine_sweep(f0, f0 * 0.68, 0.018, 260) * 0.45
+        end = min(n, o + L)
+        kb[o:end] += seg[:end - o] * rng.uniform(0.65, 1.0)
+        pos += float(rng.uniform(0.055, 0.115))
+    lib['keyboard_long'] = norm(kb, 0.50)
+
+    # 4. 按空格键（浑厚大键帽回弹）
+    n = int(0.11 * SR)
+    sb = np.zeros(n)
+    L1 = int(0.024 * SR)
+    sb[:L1] += onepole_lp(noise(0.024), 2400) * env_exp(L1, 180) * 0.9 + sine_sweep(680, 260, 0.024, 150) * 0.85
+    o2 = int(0.036 * SR)
+    L2 = int(0.016 * SR)
+    sb[o2:o2 + L2] += hp(noise(0.016)) * env_exp(L2, 320) * 0.45 + sine_sweep(1300, 900, 0.016, 260) * 0.35
+    lib['spacebar'] = norm(sb, 0.62)
+
+    # 5. 一滴水滴声（经典上扬共鸣水泡音）
+    n = int(0.24 * SR)
+    tt = np.arange(n) / SR
+    f_wd = 580 * np.exp(tt * 8.2)
+    wd = np.sin(2 * np.pi * np.cumsum(np.minimum(f_wd, 2600)) / SR) * env_exp(n, 22)
+    wd[:80] *= np.linspace(0, 1, 80)
+    lib['water_drop'] = norm(wd, 0.56)
+
+    # 6. 风声魔法转场（轻盈气旋 + 高频星尘闪耀）
+    n = int(0.75 * SR)
+    mw = whoosh(0.75, 350, 5600, 0.55) * 0.72
+    for k in range(9):
+        o = int((0.12 + k * 0.055) * SR)
+        L = int(0.13 * SR)
+        f = 1800 + k * 290
+        seg = np.sin(2 * np.pi * f * np.arange(L) / SR) * env_exp(L, 28)
+        end = min(n, o + L)
+        mw[o:end] += seg[:end - o] * 0.24
+    lib['magic_wind'] = norm(mw, 0.60)
+
+    # 7. 挑空按键（清脆轻弹的短促气泡键音）
+    n = int(0.12 * SR)
+    kp = sine_sweep(780, 1680, 0.065, 52)
+    kp_out = np.zeros(n)
+    kp_out[:len(kp)] += kp * 0.85
+    kp_out[:int(0.008 * SR)] += hp(noise(0.008)) * env_exp(int(0.008 * SR), 420) * 0.45
+    lib['key_pop'] = norm(kp_out, 0.56)
+
+    # 8. 清新闪亮转场（明亮五声音阶琶音星芒）
+    n = int(0.68 * SR)
+    fs_arr = np.zeros(n)
+    for k, freq in enumerate((1046.5, 1318.5, 1568.0, 2093.0, 2637.0)):
+        o = int(k * 0.055 * SR)
+        L = int(0.32 * SR)
+        tt = np.arange(L) / SR
+        tone = (np.sin(2 * np.pi * freq * tt) + 0.3 * np.sin(2 * np.pi * freq * 2.0 * tt)) * np.exp(-tt * 11)
+        tone[:60] *= np.linspace(0, 1, 60)
+        end = min(n, o + L)
+        fs_arr[o:end] += tone[:end - o] * (0.7 + 0.08 * k)
+    lib['fresh_sparkle'] = norm(fs_arr, 0.52)
+
+    # 9. UI滑动按钮触发（顺滑切频微扫 + 轻脆确认点）
+    n = int(0.24 * SR)
+    ui = np.zeros(n)
+    sw_ui = sine_sweep(420, 1180, 0.11, 24) * 0.55
+    ui[:len(sw_ui)] += sw_ui
+    o_ck = int(0.095 * SR)
+    ck_ui = sine_sweep(1950, 2450, 0.055, 65) * 0.75
+    ui[o_ck:o_ck + len(ck_ui)] += ck_ui[:n - o_ck]
+    lib['ui_slide'] = norm(ui, 0.54)
+
+    # 10. PPT珠子滑动转场（一串圆润木珠滚落滑音）
+    n = int(0.52 * SR)
+    bd = np.zeros(n)
+    for k in range(7):
+        o = int(k * 0.048 * SR)
+        L = int(0.075 * SR)
+        f = 760 + k * 145
+        seg = np.sin(2 * np.pi * f * np.arange(L) / SR) * env_exp(L, 48)
+        seg[:40] *= np.linspace(0, 1, 40)
+        end = min(n, o + L)
+        bd[o:end] += seg[:end - o] * (0.55 + 0.07 * k)
+    lib['bead_slide'] = norm(bd, 0.52)
+
+    # 11. 清脆滴水声（更高亮清透的水珠声）
+    n = int(0.22 * SR)
+    tt = np.arange(n) / SR
+    f_cd = 980 * np.exp(tt * 9.5)
+    cd = np.sin(2 * np.pi * np.cumsum(np.minimum(f_cd, 3600)) / SR) * env_exp(n, 26)
+    cd[:60] *= np.linspace(0, 1, 60)
+    lib['crisp_drop'] = norm(cd, 0.54)
+
+    # 12. 书本翻页声（纸张沙沙翻动质感）
+    n = int(0.38 * SR)
+    pf_fc = np.concatenate([np.geomspace(900, 5200, int(n * 0.45)), np.geomspace(5200, 1400, n - int(n * 0.45))])
+    pf = onepole_lp(hp(noise(0.38)), pf_fc) * bell(n, 0.42)
+    pf += onepole_lp(noise(0.38), 1600) * bell(n, 0.65) * 0.35
+    lib['page_flip'] = norm(pf, 0.58)
+
+    # 13. 铁门快速移动（厚重金属摩擦滑移 + 闷响落锁）
+    n = int(0.56 * SR)
+    mw_n = noise(0.56)
+    mw_fc = np.concatenate([np.geomspace(280, 2600, int(n * 0.68)), np.geomspace(2600, 400, n - int(n * 0.68))])
+    metal = onepole_lp(mw_n, mw_fc) * bell(n, 0.68) * 0.85
+    tt = np.arange(n) / SR
+    metal += (np.sin(2 * np.pi * 410 * tt) * 0.25 + np.sin(2 * np.pi * 615 * tt) * 0.18) * bell(n, 0.65)
+    thud_o = int(0.38 * SR)
+    thud = sine_sweep(140, 48, 0.17, 16) * 0.9
+    metal[thud_o:thud_o + len(thud)] += thud[:n - thud_o]
+    lib['metal_whoosh'] = norm(np.tanh(metal * 1.4), 0.78)
+
     return lib
 
 
@@ -286,6 +421,19 @@ USAGE = {
     'toggle': ('开关切换、参数开关', 0.18),
     'pad_low': ('低频垫音，讲解板满屏时压场（可循环）', 0.14),
     'loading': ('等待提示（可循环）', 0.16),
+    'gear_tick': ('齿轮转动，流程推进/思考拆解/机械节奏', 0.20),
+    'flashback_swipe': ('回忆刷一下，时间倒流/往事转场/画风切换', 0.26),
+    'keyboard_long': ('键盘打字长音效，字幕逐字打出/屏幕输入', 0.20),
+    'spacebar': ('按空格键，节奏卡点/换行定格/重音确认', 0.24),
+    'water_drop': ('一滴水滴声，气泡弹出/灵光乍现/轻量提示', 0.22),
+    'magic_wind': ('风声魔法转场，高级感转场/画面切入/亮眼变化', 0.26),
+    'key_pop': ('挑空按键，花字跳出/关键词弹入/UI轻弹', 0.22),
+    'fresh_sparkle': ('清新闪亮转场，干货亮点/治愈转场/美好呈现', 0.22),
+    'ui_slide': ('UI滑动按钮触发，卡片滑入/开关切换/界面交互', 0.22),
+    'bead_slide': ('PPT珠子滑动转场，分点切换/列表展开/轻快转场', 0.22),
+    'crisp_drop': ('清脆滴水声，干净提示/重点标红/清晰停顿', 0.22),
+    'page_flip': ('书本翻页声，章节翻页/案例切换/干货翻篇', 0.24),
+    'metal_whoosh': ('铁门快速移动，硬核转场/反转冲击/大字砸屏', 0.30),
 }
 
 

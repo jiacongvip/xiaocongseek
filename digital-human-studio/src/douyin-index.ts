@@ -122,6 +122,7 @@ export async function runDouyinIndex(input: {
   keyword?: string
   storageFile?: string
   headless?: boolean
+  qrOutFile?: string
 }): Promise<{
   success: boolean
   code?: string
@@ -163,7 +164,8 @@ export async function runDouyinIndex(input: {
 
   const standaloneState = standaloneDouyinIndexStatePath()
   const storageFile = String(input.storageFile || '').trim() || (existsSync(standaloneState) ? standaloneState : '')
-  const headed = input.headless === false
+  const qrOutFile = String(input.qrOutFile || '').trim()
+  const headed = input.headless === false && !qrOutFile
 
   const cliArgs = [
     RUNNER_SCRIPT,
@@ -176,6 +178,7 @@ export async function runDouyinIndex(input: {
   ]
   if (storageFile) cliArgs.push('--storage-file', storageFile)
   if (!input.storageFile) cliArgs.push('--save-state', standaloneState)
+  if (qrOutFile) cliArgs.push('--qr-out-file', qrOutFile)
   if (headed) cliArgs.push('--headed')
 
   const env: NodeJS.ProcessEnv = { ...process.env }
@@ -186,7 +189,7 @@ export async function runDouyinIndex(input: {
     env.PLAYWRIGHT_BROWSERS_PATH = bp
   }
 
-  const timeoutMs = headed ? 360_000 : 90_000
+  const timeoutMs = (headed || qrOutFile) ? 360_000 : 90_000
   const output = await new Promise<{ stdout: string; stderr: string; exitCode: number }>((resolve) => {
     const child = spawn(python, cliArgs, { env, stdio: ['ignore', 'pipe', 'pipe'] })
     let stdout = ''

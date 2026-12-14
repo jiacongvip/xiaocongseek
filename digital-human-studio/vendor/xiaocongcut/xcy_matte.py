@@ -162,21 +162,66 @@ def main():
 
 MODEL_DIR = Path(os.environ.get('XCY_MODEL_DIR', str(Path.home() / '.u2net')))
 
+_SESSION_CACHE: dict[str, tuple[object, str]] = {}
+
+
+def _select_ort_providers(ort_module) -> list[str]:
+    """跨平台自动匹配 ONNX 推理后端（macOS CoreML / Windows CUDA·DirectML / Linux CUDA），始终以 CPU 安全兜底。"""
+    if str(os.environ.get('XCY_MATTE_CPU_ONLY', '')).strip().lower() in ('1', 'true', 'yes'):
+        return ['CPUExecutionProvider']
+    try:
+        available = list(ort_module.get_available_providers() or [])
+    except Exception:
+        return ['CPUExecutionProvider']
+
+    if sys.platform == 'darwin':
+        preferred = ['CoreMLExecutionProvider', 'CPUExecutionProvider']
+    elif sys.platform.startswith('win'):
+        preferred = ['CUDAExecutionProvider', 'DmlExecutionProvider', 'CPUExecutionProvider']
+    else:
+        preferred = ['CUDAExecutionProvider', 'CPUExecutionProvider']
+
+    picked = [p for p in preferred if p in available]
+    if 'CPUExecutionProvider' not in picked:
+        picked.append('CPUExecutionProvider')
+    return picked or ['CPUExecutionProvider']
+
 
 def _load_model(name: str):
-    """直接跑 onnx（不用 rembg，那个包在某些环境里会被安全拦截）。"""
+    """直接跑 onnx（跨平台自动硬件加速 + 进程内缓存 + CPU 安全回退）。"""
+    cached = _SESSION_CACHE.get(name)
+    if cached is not None:
+        return cached
+
     import onnxruntime as ort
 
     path = MODEL_DIR / f'{name}.onnx'
     if not path.exists():
         raise FileNotFoundError(
             f'缺模型 {path}。下载 u2net.onnx 放到 {MODEL_DIR}，或用 --model 指定已有模型。')
-    sess = ort.InferenceSession(str(path), providers=['CPUExecutionProvider'])
-    return sess, sess.get_inputs()[0].name
+
+    sess_opts = ort.SessionOptions()
+    sess_opts.graph_optimization_level = ort.GraphOptimizationLevel.ORT_ENABLE_ALL
+    sess_opts.intra_op_num_threads = max(2, min(8, os.cpu_count() or 4))
+    sess_opts.inter_op_num_threads = 1
+
+    providers = _select_ort_providers(ort)
+    try:
+        sess = ort.InferenceSession(str(path), sess_options=sess_opts, providers=providers)
+    except Exception as exc:
+        if providers != ['CPUExecutionProvider']:
+            print(f'[xcy_matte] 硬件加速后端 {providers} 初始化失败，已自动回退 CPU: {exc}')
+            sess = ort.InferenceSession(str(path), sess_options=sess_opts, providers=['CPUExecutionProvider'])
+        else:
+            raise
+
+    result = (sess, sess.get_inputs()[0].name)
+    _SESSION_CACHE[name] = result
+    return result
 
 
-def _cut_person(img: Image.Image, sess, input_name: str) -> Image.Image:
-    """返回带 alpha 的人像层。"""
+def _cut_person_mask(img: Image.Image, sess, input_name: str) -> Image.Image:
+    """返回单通道灰度人像 Alpha 掩码（L 模式）。"""
     import numpy as np
     from PIL import ImageFilter
 
@@ -190,8 +235,12 @@ def _cut_person(img: Image.Image, sess, input_name: str) -> Image.Image:
     d = preds[0][0, 0]
     d = (d - d.min()) / (d.max() - d.min() + 1e-8)
     mask = Image.fromarray((d * 255).astype(np.uint8)).resize((W, H), Image.BILINEAR)
-    mask = mask.filter(ImageFilter.GaussianBlur(1.2))  # 柔化边缘，少一圈硬边
+    return mask.filter(ImageFilter.GaussianBlur(1.2))  # 柔化边缘，少一圈硬边
 
+
+def _cut_person(img: Image.Image, sess, input_name: str) -> Image.Image:
+    """返回带 alpha 的人像层。"""
+    mask = _cut_person_mask(img, sess, input_name)
     out = img.convert('RGBA')
     out.putalpha(mask)
     return out

@@ -35,6 +35,15 @@ DEFAULT_SAFE = {'top': 0.12, 'bottom': 0.12}
 HEAD_FALLBACK_H = 0.22
 
 SUB_STYLES: dict[str, dict] = {
+    'trendy_bilingual_red': {
+        'label': '网感口播 · 高级红双语',
+        'desc': '双行反色高级红标题 + 思源粗宋中英双语 + 错落分层 + 关键词高级红厚白描边弹动',
+        'size': 0.048, 'color': '&H00FFFFFF', 'outline': 3, 'bold': 1, 'shadow': 2,
+        'font': 'Source Han Serif SC Bold',
+        'highlight': '#A81C23', 'kw_outline_color': '#FFFFFF', 'kw_outline': 8, 'kw_scale': 1.20,
+        'en_font': 'Helvetica Neue Light', 'en_size': 0.023, 'en_bold': 1,
+        'trendy': True,
+    },
     'trendy_red': {
         'label': '网感口播 · 高级红',
         'desc': '思源粗宋中英双语 + 8–12 字错落分层 + 关键词高级红厚白描边放大',
@@ -163,6 +172,28 @@ def ass_color(value: str, default: str = '&H00FFFFFF') -> str:
 
 # ───────────────────────────── 样式 ─────────────────────────────
 
+_FONT_ALIAS_MAP: dict[str, str] = {
+    'sourcehansanscn-heavy': 'Noto Sans SC',
+    'sourcehansanscn-bold': 'Noto Sans SC',
+    'sourcehansanscn-medium': 'Noto Sans SC',
+    'sourcehanserifcn-bold': 'Source Han Serif SC Bold',
+    'sourcehanserifsc-bold': 'Source Han Serif SC Bold',
+    '思源黑体': 'Noto Sans SC',
+    '思源宋体': 'Source Han Serif SC Bold',
+    '思源粗宋': 'Source Han Serif SC Bold',
+    '兰亭黑': 'Lantinghei SC Demibold',
+    '兰亭黑体': 'Lantinghei SC Demibold',
+    '宋体': 'Songti SC Bold',
+}
+
+
+def normalize_ass_font(font_name: str | None, fallback: str = 'Noto Sans SC') -> str:
+    raw = str(font_name or '').strip()
+    if not raw:
+        return fallback
+    return _FONT_ALIAS_MAP.get(raw.lower(), raw)
+
+
 def resolve_style(name: str | None) -> dict:
     key = str(name or 'douyin_bottom')
     st = dict(SUB_STYLES.get(key) or SUB_STYLES['douyin_bottom'])
@@ -172,7 +203,7 @@ def resolve_style(name: str | None) -> dict:
 
 def style_list() -> list[dict]:
     """给接口/界面用：网感口播 + 动画极简 + 常用主推 + 兼容款。"""
-    primary = ('trendy_red', 'trendy_gold', 'trendy_cyan', 'anim_clean', 'anim_pill', 'douyin_bottom', 'bar_bottom', 'keyword', 'karaoke')
+    primary = ('trendy_bilingual_red', 'trendy_red', 'trendy_gold', 'trendy_cyan', 'anim_clean', 'anim_pill', 'douyin_bottom', 'bar_bottom', 'keyword', 'karaoke')
     out = []
     for key, st in SUB_STYLES.items():
         out.append({
@@ -371,20 +402,41 @@ def _body(seg: dict, spans: list[dict], st: dict, color: str, base_fs: int | Non
 _PUNC_STRIP_RE = re.compile(r'[\s，。！？、,.!?；;：:“”""\'\'（）()《》\-—…·]+')
 
 
-def _split_staggered(text: str) -> tuple[str, str]:
-    """8–12 字错落双行切分：优先在中间附近的标点/空格切，否则按中点切。"""
+def _split_staggered(text: str, spans: list[dict] | None = None) -> tuple[str, str]:
+    """8–12 字错落双行切分：优先在标点/空格或关键词边界切，尽量不把高亮关键词拦腰斩断。"""
     s = str(text or '').strip()
     n = len(s)
     if n <= 1:
         return s, ''
     mid = n // 2
-    for offset in (0, -1, 1, -2, 2):
+    kw_spans = [sp for sp in (spans or []) if isinstance(sp, dict) and 'start' in sp and 'end' in sp]
+
+    def _cuts_span(pos: int) -> bool:
+        return any(int(sp['start']) < pos < int(sp['end']) for sp in kw_spans)
+
+    # 1) 优先在中间附近的标点/空格切（且不斩断关键词）
+    for offset in (0, -1, 1, -2, 2, -3, 3):
         idx = mid + offset
         if 2 <= idx <= n - 2 and s[idx] in '，。！？、,.;；：: ':
             left = s[:idx].strip()
             right = s[idx + 1:].strip()
+            if left and right and not _cuts_span(idx):
+                return left, right
+
+    # 2) 若中点恰好落在关键词内部，优先吸附到该关键词的左边界或右边界（离中点更近且两行各>=2字）
+    if kw_spans and _cuts_span(mid):
+        cands: list[int] = []
+        for sp in kw_spans:
+            for b in (int(sp['start']), int(sp['end'])):
+                if 2 <= b <= n - 2 and not _cuts_span(b):
+                    cands.append(b)
+        if cands:
+            best = min(cands, key=lambda b: abs(b - mid))
+            left = s[:best].strip()
+            right = s[best:].strip()
             if left and right:
                 return left, right
+
     return s[:mid].strip(), s[mid:].strip()
 
 
@@ -444,6 +496,7 @@ def build_subtitles(segments: list[dict], canvas_w: int, canvas_h: int,
                     safe: dict | None = None,
                     head: dict | None = None,
                     auto_y: bool = False,
+                    style_override: dict | None = None,
                     out_path=None) -> dict:
     """生成字幕。返回 {ass, bars, style, lines}。
 
@@ -455,6 +508,49 @@ def build_subtitles(segments: list[dict], canvas_w: int, canvas_h: int,
     所以同一份字幕里"这行贴底、那行抬到头顶"是能混的。
     """
     st = resolve_style(style)
+    ov_cfg = style_override if isinstance(style_override, dict) else {}
+    if ov_cfg:
+        if ov_cfg.get('fontFamily') or ov_cfg.get('font'):
+            st['font'] = normalize_ass_font(ov_cfg.get('fontFamily') or ov_cfg.get('font'), str(st.get('font') or 'Noto Sans SC'))
+        if ov_cfg.get('color'):
+            st['color'] = ass_color(str(ov_cfg['color']), str(st.get('color') or '&H00FFFFFF'))
+            st['color_hex'] = str(ov_cfg['color']).strip()
+        if ov_cfg.get('strokeColor'):
+            st['outline_color'] = ass_color(str(ov_cfg['strokeColor']), '&H00000000')
+            st['outline_color_hex'] = str(ov_cfg['strokeColor']).strip()
+        if ov_cfg.get('strokeWidth') is not None:
+            try:
+                st['outline'] = max(0, min(16, int(round(float(ov_cfg['strokeWidth'])))))
+            except (TypeError, ValueError):
+                pass
+        if ov_cfg.get('highlightColor'):
+            st['highlight'] = str(ov_cfg['highlightColor']).strip()
+        hg = ov_cfg.get('highlightGradient')
+        if isinstance(hg, dict) and isinstance(hg.get('colors'), list) and len(hg['colors']) >= 2:
+            cols = [str(c).strip() for c in hg['colors'] if str(c).strip()]
+            if len(cols) >= 2:
+                n_c = len(cols)
+                angle = float(hg.get('angle') if hg.get('angle') is not None else 90)
+                st['highlight_gradient'] = {
+                    'stops': [{'pos': round(idx / (n_c - 1), 4), 'color': c} for idx, c in enumerate(cols)],
+                    'dir': 'h' if (abs(angle % 180) < 45 or abs(angle % 180) > 135) else 'v',
+                }
+        if ov_cfg.get('fontSize') is not None:
+            try:
+                raw_fs = float(ov_cfg['fontSize'])
+                if 20 <= raw_fs <= 260:
+                    st['size'] = max(0.02, min(0.09, raw_fs / 1920.0))
+            except (TypeError, ValueError):
+                pass
+        if ov_cfg.get('positionYRatio') is not None:
+            try:
+                pyr = float(ov_cfg['positionYRatio'])
+                if 0.45 <= pyr <= 0.92:
+                    st['position_y_ratio'] = pyr
+            except (TypeError, ValueError):
+                pass
+        if ov_cfg.get('layeredKeywords') is not None:
+            st['layered_keywords'] = bool(ov_cfg['layeredKeywords'])
     boxed = bool(st.get('box'))
     font_size = max(24, int(float(canvas_h) * float(st['size'])))
     # 底条自己画，默认厚 3px 描边；anim_pill 等极简款可通过 boxed_outline 用细边
@@ -594,53 +690,94 @@ def build_subtitles(segments: list[dict], canvas_w: int, canvas_h: int,
             en_text = str(seg.get('en') or seg.get('translation') or '').strip()
             en_fs = max(18, int(float(canvas_h) * float(st.get('en_size') or 0.022)))
             en_font = str(st.get('en_font') or 'Helvetica Neue Light')
+            en_bold_tag = '\\b1' if st.get('en_bold') else ''
             en_style = extra_styles.setdefault((en_font, 100, 100), f'SF{len(extra_styles) + 1}')
 
             eff_len = len(_PUNC_STRIP_RE.sub('', text))
-            is_layered = bool(seg.get('layered')) or (eff_len >= 8 and len(text) >= 8)
+            allow_layered = st.get('layered_keywords', True)
+            if 'layered' in seg and seg.get('layered') is not None:
+                is_layered = bool(allow_layered) and bool(seg.get('layered')) and len(text) >= 6
+            else:
+                is_layered = bool(allow_layered) and (eff_len >= 8 and len(text) >= 8)
             seg_spans = spans_map.get(i) or []
+            y_ratio = float(st.get('position_y_ratio') or 0.76)
+
+            hg_cfg = st.get('highlight_gradient') if isinstance(st.get('highlight_gradient'), dict) else None
+
+            def _emit_trendy_line(line_txt: str, line_spans: list[dict], px: int, py: int, an: int) -> None:
+                if not line_txt:
+                    return
+                if hg_cfg and line_spans:
+                    # 烫金/多色标渐变关键词走 PIL 局部渐变渲染，避免 libass 单色限制且保证整行零错位
+                    grads.append({
+                        'text': line_txt,
+                        'start': start,
+                        'end': end,
+                        'size': max(16, int(round(fsz * LIBASS_SIZE_FACTOR))),
+                        'color': str(st.get('color_hex') or '#FFFFFF'),
+                        'font': str(st.get('font') or 'Source Han Serif SC Bold'),
+                        'font_file': '',
+                        'scale_x': 100,
+                        'scale_y': 100,
+                        'outline': int(st.get('outline', 4)),
+                        'outline_color': str(st.get('outline_color_hex') or '#000000'),
+                        'shadow': int(st.get('shadow', 0)),
+                        'x': px,
+                        'y': py,
+                        'an': an,
+                        'from': '',
+                        'to': '',
+                        'dir': str(hg_cfg.get('dir') or 'v'),
+                        'stops': hg_cfg.get('stops') or [],
+                        'spans': line_spans,
+                    })
+                else:
+                    line_body = f'{{\\an{an}\\pos({px},{py})}}' + _body({'text': line_txt}, line_spans, st, color, fsz)
+                    dialogues.append(f'Dialogue: 1,{_ass_time(start)},{_ass_time(end)},Default,,0,0,0,,{line_body}')
 
             if is_layered:
-                top_txt, bot_txt = _split_staggered(text)
+                top_txt, bot_txt = _split_staggered(text, seg_spans)
                 split_at = text.find(bot_txt, len(top_txt)) if bot_txt else len(top_txt)
-                top_spans = [sp for sp in seg_spans if sp['end'] <= len(top_txt)]
-                bot_spans = [
-                    {'start': sp['start'] - split_at, 'end': sp['end'] - split_at, 'text': sp.get('text', '')}
-                    for sp in seg_spans
-                    if sp['start'] >= split_at
-                ]
-                # 左上 + 右下错落双行（避开顶部标题区和底部平台按钮安全区）
+                top_spans = []
+                bot_spans = []
+                for sp in seg_spans:
+                    s0, e0 = int(sp['start']), int(sp['end'])
+                    if s0 < len(top_txt):
+                        top_spans.append({'start': s0, 'end': min(e0, len(top_txt)), 'text': top_txt[s0:min(e0, len(top_txt))]})
+                    if bot_txt and e0 > split_at:
+                        bs = max(0, s0 - split_at)
+                        be = min(len(bot_txt), e0 - split_at)
+                        if be > bs:
+                            bot_spans.append({'start': bs, 'end': be, 'text': bot_txt[bs:be]})
+                # 左上 + 右下错落双行（按模板 positionYRatio 联动，默认 0.67 / 0.77）
                 top_x = int(canvas_w * 0.09)
-                top_y = int(canvas_h * 0.67)
+                top_y = int(canvas_h * max(0.45, y_ratio - 0.09))
                 bot_x = int(canvas_w * 0.91)
-                bot_y = int(canvas_h * 0.77)
-                top_body = f'{{\\an4\\pos({top_x},{top_y})}}' + _body({'text': top_txt}, top_spans, st, color, fsz)
-                bot_body = f'{{\\an6\\pos({bot_x},{bot_y})}}' + _body({'text': bot_txt}, bot_spans, st, color, fsz)
-                dialogues.append(f'Dialogue: 1,{_ass_time(start)},{_ass_time(end)},Default,,0,0,0,,{top_body}')
+                bot_y = int(canvas_h * min(0.88, y_ratio + 0.01))
+                _emit_trendy_line(top_txt, top_spans, top_x, top_y, 4)
                 if bot_txt:
-                    dialogues.append(f'Dialogue: 1,{_ass_time(start)},{_ass_time(end)},Default,,0,0,0,,{bot_body}')
+                    _emit_trendy_line(bot_txt, bot_spans, bot_x, bot_y, 6)
                 if en_text:
                     en_top, en_bot = _split_en_halves(en_text)
                     en_off = int(fsz * 0.66)
                     if en_top:
                         dialogues.append(
                             f'Dialogue: 0,{_ass_time(start)},{_ass_time(end)},{en_style},,0,0,0,,'
-                            f'{{\\an7\\pos({top_x},{top_y + en_off})\\fs{en_fs}\\bord1.5\\shad1\\3c&H00222222&}}{_esc(en_top)}'
+                            f'{{\\an7\\pos({top_x},{top_y + en_off})\\fs{en_fs}{en_bold_tag}\\bord1.5\\shad1\\3c&H00222222&}}{_esc(en_top)}'
                         )
                     if en_bot:
                         dialogues.append(
                             f'Dialogue: 0,{_ass_time(start)},{_ass_time(end)},{en_style},,0,0,0,,'
-                            f'{{\\an9\\pos({bot_x},{bot_y + en_off})\\fs{en_fs}\\bord1.5\\shad1\\3c&H00222222&}}{_esc(en_bot)}'
+                            f'{{\\an9\\pos({bot_x},{bot_y + en_off})\\fs{en_fs}{en_bold_tag}\\bord1.5\\shad1\\3c&H00222222&}}{_esc(en_bot)}'
                         )
             else:
-                cy = int(canvas_h * 0.76)
+                cy = int(canvas_h * y_ratio)
                 cx = int(canvas_w * 0.50)
-                cn_body = f'{{\\an2\\pos({cx},{cy})}}' + _body({'text': text}, seg_spans, st, color, fsz)
-                dialogues.append(f'Dialogue: 1,{_ass_time(start)},{_ass_time(end)},Default,,0,0,0,,{cn_body}')
+                _emit_trendy_line(text, seg_spans, cx, cy, 2)
                 if en_text:
                     dialogues.append(
                         f'Dialogue: 0,{_ass_time(start)},{_ass_time(end)},{en_style},,0,0,0,,'
-                        f'{{\\an8\\pos({cx},{cy + int(fsz * 0.16)})\\fs{en_fs}\\bord1.5\\shad1\\3c&H00222222&}}{_esc(en_text)}'
+                        f'{{\\an8\\pos({cx},{cy + int(fsz * 0.16)})\\fs{en_fs}{en_bold_tag}\\bord1.5\\shad1\\3c&H00222222&}}{_esc(en_text)}'
                     )
             continue
 
@@ -750,12 +887,13 @@ def build_subtitles(segments: list[dict], canvas_w: int, canvas_h: int,
 
     primary = st['color']
     secondary = st.get('unsung') if st['id'] == 'karaoke' else '&H000000FF'
+    outline_col = str(st.get('outline_color') or '&H00000000')
     back = '&H00000000'
-    font_name = str(st.get('font') or 'Noto Sans SC')
+    font_name = normalize_ass_font(st.get('font'), 'Noto Sans SC')
     shadow = int(st.get('shadow') if st.get('shadow') is not None else shadow)
     style_line = (
         f'Style: Default,{font_name},{font_size},{primary},{secondary or "&H00FFFFFF"},'
-        f'&H00000000,{back},{int(st.get("bold") or 0)},0,0,0,100,100,'
+        f'{outline_col},{back},{int(st.get("bold") or 0)},0,0,0,100,100,'
         f'1,0,1,{outline},{shadow},2,{margin_lr},{margin_lr},'
         f'{int(canvas_h - base_bottom)},1'
     )

@@ -5,8 +5,10 @@ import type { PropsRuntime } from '@deepseek-ai/dsh-client-ui-slots'
 import {
   listDigitalHumanCards,
   patchDigitalHumanCard,
+  pushDigitalHumanCard,
   removeDigitalHumanCard,
   subscribeDigitalHumanCards,
+  subscribeDigitalHumanShow,
   type DigitalHumanCard,
 } from './digital-human-chat-send.ts'
 import css from './DigitalHumanCiteDock.module.css'
@@ -168,6 +170,17 @@ export function DigitalHumanCiteDock({ sessionId, useInput }: OverlayProps) {
   )
   const markerRef = useRef<HTMLSpanElement>(null)
   const [host, setHost] = useState<HTMLElement | null>(null)
+
+  useEffect(() => subscribeDigitalHumanShow(value => {
+    pushDigitalHumanCard({
+      sessionId: key,
+      task_id: value.task_id,
+      text: value.text,
+      cover_url: value.cover_url,
+      avatar_name: value.avatar_name,
+      cite: true,
+    })
+  }), [key])
 
   useEffect(() => {
     if (phase !== 'sending') return

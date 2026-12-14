@@ -40,8 +40,7 @@ import { AccountAvatarLoader } from './account-avatar.ts'
 import { DigitalHumanPanel, DigitalHumanPanelIcon } from './DigitalHumanPanel.tsx'
 import { DigitalHumanChatCard } from './DigitalHumanChatCard.tsx'
 import { DigitalHumanCiteDock } from './DigitalHumanCiteDock.tsx'
-import { DigitalHumanComposerButton } from './DigitalHumanComposerButton.tsx'
-import { QuickEditComposerButton } from './QuickEditComposerButton.tsx'
+import { QuickBuildHeroFrame } from './QuickBuildHeroButton.tsx'
 import { DigitalHumanCompanyPicker } from './DigitalHumanCompanyPicker.tsx'
 import { DigitalHumanUserCite } from './DigitalHumanUserCite.tsx'
 import { DEFAULT_XIAOCONG_API_ORIGIN, xiaocongApiOrigin, xiaocongApiSiteLinks } from './xiaocong-api-site.ts'
@@ -76,79 +75,133 @@ export function apply(ctx: Context): void {
     if (outcome?.kind === 'error') return { ok: false, error: outcome.text || '发送失败' }
     return { ok: true, ...(outcome?.text ? { text: outcome.text } : {}) }
   })
+  // 公共的「打开新 AI 对话并预填提示词」方法：供工作台与剪辑台（如「让 AI 帮我装」）共用
+  const askAi = async (prompt: string, opts?: { spaceId?: string }) => {
+    const wait = (ms: number) => new Promise(resolve => setTimeout(resolve, ms))
+    const nav = (ctx as any).get?.('uiWorkspace')
+    const workspaces = (ctx as any).get?.('workspaces')
+    if (!nav?.startSession) throw new Error('当前环境不支持新建对话')
+    const targetSpaceId = String(opts?.spaceId || '').trim()
+    const visibleEditors = () => ([...document.querySelectorAll('[contenteditable="true"]')] as HTMLElement[])
+      .filter(e => e.offsetParent !== null && e.getBoundingClientRect().height > 0)
+    const items = workspaces?.list?.getSnapshot?.().items ?? []
+    let currentId: string | undefined
+    try { currentId = JSON.parse(localStorage.getItem('dsh.sessions.current') || '{}').sessionId } catch {}
+    const target = items.find((item: any) => currentId && item.sessionIds?.includes(currentId))?.workspaceId
+      ?? items[0]?.workspaceId
+    // 开新会话（不带 prompt，官方的草稿初始化在这里拿不到会话服务）
+    const beforeId = (nav as any).mainReference?.sessionId ?? currentId
+    ctx.layout.selectPanel(null)
+    await wait(150)
+    nav.startSession(target)
+    // 必须等主会话真的切走（或已经停在空白新会话），否则提示词会写进旧对话
+    let sessionId: string | undefined
+    for (let i = 0; i < 90; i++) {
+      const id = (nav as any).mainReference?.sessionId
+      const blank = document.body.innerText.includes('探索未至之境')
+      if (id && (id !== beforeId || blank)) { sessionId = id; break }
+      await wait(150)
+    }
+    if (!sessionId) throw new Error('新对话没打开，请再点一次')
+    const bindTargetSpace = async () => {
+      if (!targetSpaceId || !sessionId) return
+      rememberSessionSpace(sessionId, targetSpaceId)
+      window.dispatchEvent(new CustomEvent('xdh-digital-human-space', { detail: { sessionId, spaceId: targetSpaceId } }))
+      await selectStudioSpace(targetSpaceId, sessionId).catch(() => {})
+      window.dispatchEvent(new CustomEvent('xdh-digital-human-space', { detail: { sessionId, spaceId: targetSpaceId } }))
+    }
+    void bindTargetSpace()
+    await wait(500)
+    // 等组件挂载完成后再确认一次公司绑定，防止初始挂载时的默认绑定把目标公司覆盖掉
+    await bindTargetSpace()
+    const editor = visibleEditors()[0]
+    if (!editor) throw new Error('新对话的输入框没出现，请再点一次')
+    // 用会话作用域拿到输入台，整段替换草稿（不发送）
+    const conversation = (ctx as any).get?.('conversation')
+    let mode = 'none'
+    try {
+      const binding = (ctx as any).get?.('sessions')?.binding?.(sessionId)
+      if (conversation?.input?.for && binding?.ctx) {
+        const input = conversation.input.for(binding.ctx)
+        input.setDraft(prompt)
+        mode = 'setDraft'
+      }
+    } catch {
+      mode = 'error'
+    }
+    if (mode !== 'setDraft') {
+      editor.focus()
+      const data = new DataTransfer()
+      data.setData('text/plain', prompt)
+      editor.dispatchEvent(new ClipboardEvent('paste', { clipboardData: data, bubbles: true, cancelable: true }))
+    }
+    const marker = prompt.slice(0, 24)
+    for (let i = 0; i < 20; i++) {
+      if (editor.innerText.includes(marker)) return true
+      await wait(150)
+    }
+    throw new Error('提示词没写进输入框，请再点一次')
+  }
+
+  ctx.effect(() => {
+    const win = window as any
+    win.__xiaocongAskAi = askAi
+    const onAskAi = (ev: Event) => {
+      const detail = (ev as CustomEvent)?.detail
+      if (detail?.prompt) {
+        void askAi(String(detail.prompt), detail.spaceId ? { spaceId: String(detail.spaceId) } : undefined)
+      }
+    }
+    const onOpenWorkbench = () => {
+      ctx.layout.selectPanel('digital-human')
+    }
+    const onOpenSetup = () => {
+      try { sessionStorage.setItem('xcOpenSetupTab', '1') } catch {}
+      ctx.layout.selectPanel('digital-human-studio')
+    }
+    window.addEventListener('xiaocong:ask-ai', onAskAi)
+    window.addEventListener('xiaocong:open-workbench', onOpenWorkbench)
+    window.addEventListener('xiaocong:open-setup', onOpenSetup)
+    return () => {
+      if (win.__xiaocongAskAi === askAi) delete win.__xiaocongAskAi
+      window.removeEventListener('xiaocong:ask-ai', onAskAi)
+      window.removeEventListener('xiaocong:open-workbench', onOpenWorkbench)
+      window.removeEventListener('xiaocong:open-setup', onOpenSetup)
+    }
+  }, 'account: window askAi bridge')
+
+  const openStudioSettings = () => {
+    try {
+      sessionStorage.setItem('xcOpenSetupTab', '1')
+      sessionStorage.removeItem('xcSetupJumped')
+    } catch {}
+    ctx.layout.selectPanel('digital-human-studio')
+    window.setTimeout(() => {
+      window.dispatchEvent(new CustomEvent('xiaocong:open-setup'))
+    }, 30)
+  }
+
+  const openQuickBuild = (spaceId?: string) => {
+    try {
+      sessionStorage.setItem('xcOpenQuickBuild', '1')
+    } catch {}
+    if (spaceId) {
+      void selectStudioSpace(spaceId).catch(() => {})
+    }
+    ctx.layout.selectPanel('digital-human')
+    window.setTimeout(() => {
+      window.dispatchEvent(new CustomEvent('xiaocong:open-quick-build', { detail: { spaceId } }))
+    }, 30)
+  }
+
   // Fork: a global digital human panel that talks to XiaocongAPI through digital-human-studio.
   const DigitalHumanMainPanel = () => createElement(DigitalHumanPanel, {
     sendToChat: payload => {
       queueDigitalHumanShow(payload)
       ctx.layout.selectPanel(null)
     },
-    // 成片页「写文案」/「让 AI 画封面」：新开一个 AI 对话、把新会话绑定到对应公司，并把提示词预填进输入框
-    askAi: async (prompt: string, opts?: { spaceId?: string }) => {
-      const wait = (ms: number) => new Promise(resolve => setTimeout(resolve, ms))
-      const nav = (ctx as any).get?.('uiWorkspace')
-      const workspaces = (ctx as any).get?.('workspaces')
-      if (!nav?.startSession) throw new Error('当前环境不支持新建对话')
-      const targetSpaceId = String(opts?.spaceId || '').trim()
-      const visibleEditors = () => ([...document.querySelectorAll('[contenteditable="true"]')] as HTMLElement[])
-        .filter(e => e.offsetParent !== null && e.getBoundingClientRect().height > 0)
-      const items = workspaces?.list?.getSnapshot?.().items ?? []
-      let currentId: string | undefined
-      try { currentId = JSON.parse(localStorage.getItem('dsh.sessions.current') || '{}').sessionId } catch {}
-      const target = items.find((item: any) => currentId && item.sessionIds?.includes(currentId))?.workspaceId
-        ?? items[0]?.workspaceId
-      // 开新会话（不带 prompt，官方的草稿初始化在这里拿不到会话服务）
-      const beforeId = (nav as any).mainReference?.sessionId ?? currentId
-      ctx.layout.selectPanel(null)
-      await wait(150)
-      nav.startSession(target)
-      // 必须等主会话真的切走（或已经停在空白新会话），否则提示词会写进旧对话
-      let sessionId: string | undefined
-      for (let i = 0; i < 90; i++) {
-        const id = (nav as any).mainReference?.sessionId
-        const blank = document.body.innerText.includes('探索未至之境')
-        if (id && (id !== beforeId || blank)) { sessionId = id; break }
-        await wait(150)
-      }
-      if (!sessionId) throw new Error('新对话没打开，请再点一次')
-      const bindTargetSpace = async () => {
-        if (!targetSpaceId || !sessionId) return
-        rememberSessionSpace(sessionId, targetSpaceId)
-        window.dispatchEvent(new CustomEvent('xdh-digital-human-space', { detail: { sessionId, spaceId: targetSpaceId } }))
-        await selectStudioSpace(targetSpaceId, sessionId).catch(() => {})
-        window.dispatchEvent(new CustomEvent('xdh-digital-human-space', { detail: { sessionId, spaceId: targetSpaceId } }))
-      }
-      void bindTargetSpace()
-      await wait(500)
-      // 等组件挂载完成后再确认一次公司绑定，防止初始挂载时的默认绑定把目标公司覆盖掉
-      await bindTargetSpace()
-      const editor = visibleEditors()[0]
-      if (!editor) throw new Error('新对话的输入框没出现，请再点一次')
-      // 用会话作用域拿到输入台，整段替换草稿（不发送）
-      const conversation = (ctx as any).get?.('conversation')
-      let mode = 'none'
-      try {
-        const binding = (ctx as any).get?.('sessions')?.binding?.(sessionId)
-        if (conversation?.input?.for && binding?.ctx) {
-          const input = conversation.input.for(binding.ctx)
-          input.setDraft(prompt)
-          mode = 'setDraft'
-        }
-      } catch {
-        mode = 'error'
-      }
-      if (mode !== 'setDraft') {
-        editor.focus()
-        const data = new DataTransfer()
-        data.setData('text/plain', prompt)
-        editor.dispatchEvent(new ClipboardEvent('paste', { clipboardData: data, bubbles: true, cancelable: true }))
-      }
-      const marker = prompt.slice(0, 24)
-      for (let i = 0; i < 20; i++) {
-        if (editor.innerText.includes(marker)) return true
-        await wait(150)
-      }
-      throw new Error('提示词没写进输入框，请再点一次')
-    },
+    askAi,
+    onOpenSettings: openStudioSettings,
   })
 
   ctx.slots.inject('main', () => ctx.slots.register({ name: 'main', key: 'digital-human' }, DigitalHumanMainPanel))
@@ -164,20 +217,13 @@ export function apply(ctx: Context): void {
     { name: 'conversation.hero.options', id: 'digital-human-company', order: 20, label: '公司' },
     (props) => createElement(DigitalHumanCompanyPicker, { ...props, tone: 'hero' }),
   ))
+  ctx.slots.inject('conversation.hero.frame', () => ctx.slots.register(
+    { name: 'conversation.hero.frame', id: 'digital-human-quick-build' },
+    (props) => createElement(QuickBuildHeroFrame, { ...props, onOpenQuickBuild: openQuickBuild }),
+  ))
   ctx.slots.inject('conversation.input.left', () => ctx.slots.register(
     { name: 'conversation.input.left', id: 'digital-human-company', order: 30, label: '公司' },
     (props) => createElement(DigitalHumanCompanyPicker, { ...props, tone: 'composer' }),
-  ))
-  ctx.slots.inject('conversation.input.left', () => ctx.slots.register(
-    { name: 'conversation.input.left', id: 'digital-human', order: 40, label: '口播成片' },
-    DigitalHumanComposerButton,
-  ))
-  ctx.slots.inject('conversation.input.left', () => ctx.slots.register(
-    { name: 'conversation.input.left', id: 'quick-edit', order: 50, label: '快速剪辑' },
-    (props) => createElement(QuickEditComposerButton, {
-      ...props,
-      onOpenEditor: () => ctx.layout.selectPanel('digital-human-studio'),
-    }),
   ))
   ctx.slots.inject('conversation.input.overlay', () => ctx.slots.register(
     { name: 'conversation.input.overlay', id: 'digital-human-cite', order: 50 },

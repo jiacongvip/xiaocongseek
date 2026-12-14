@@ -1,0 +1,5 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 240 120" fill="none">
+    <defs><linearGradient id="g1" x1="0" y1="0" x2="240" y2="120" gradientUnits="userSpaceOnUse"><stop stop-color="#FF4D4F"/><stop offset="1" stop-color="#FA8C16"/></linearGradient></defs>
+    <rect x="14" y="22" width="212" height="76" rx="38" fill="url(#g1)"/>
+    <text x="120" y="72" text-anchor="middle" fill="#FFFFFF" font-size="34" font-weight="900" font-family="PingFang SC, sans-serif">限时福利</text>
+  </svg>
