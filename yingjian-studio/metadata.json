@@ -1,6 +1,0 @@
-{
-  "name": "映剪 Studio",
-  "description": "专业桌面级多轨非线性视频剪辑工作台：支持工程管理、多轨时间线、实时画面叠加、字幕自动转写、音频混合与真实渲染导出。",
-  "requestFramePermissions": [],
-  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
-}

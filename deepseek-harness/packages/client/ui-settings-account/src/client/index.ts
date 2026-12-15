@@ -38,6 +38,7 @@ import { readOnboardingApiKeyPresence } from './onboarding-credentials.ts'
 import { refreshAfterReturn } from './account-refresh.ts'
 import { AccountAvatarLoader } from './account-avatar.ts'
 import { DigitalHumanPanel, DigitalHumanPanelIcon } from './DigitalHumanPanel.tsx'
+import { applyDigitalHumanStudioSettings } from './DigitalHumanStudioSettings.ts'
 import { DigitalHumanChatCard } from './DigitalHumanChatCard.tsx'
 import { DigitalHumanCiteDock } from './DigitalHumanCiteDock.tsx'
 import { QuickBuildHeroFrame } from './QuickBuildHeroButton.tsx'
@@ -205,6 +206,7 @@ export function apply(ctx: Context): void {
   })
 
   ctx.slots.inject('main', () => ctx.slots.register({ name: 'main', key: 'digital-human' }, DigitalHumanMainPanel))
+  applyDigitalHumanStudioSettings(ctx)
   ctx.slots.inject('sidebar.panellist', () => ctx.slots.register(
     { name: 'sidebar.panellist', id: 'digital-human', order: 30, label: '工作台' },
     DigitalHumanPanelIcon,
